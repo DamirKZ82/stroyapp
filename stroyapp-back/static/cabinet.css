@@ -38,6 +38,8 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 a, button, input, select, textarea, label { touch-action: manipulation; }
+/* Флажки и переключатели браузера — в фирменный оранжевый, а не системный синий. */
+input { accent-color: var(--primary); }
 
 body {
   margin: 0;
@@ -71,17 +73,37 @@ a { color: var(--primary); }
   .brand .muted, #who-name { display: none; }
 }
 
-/* Разделы */
+/* Разделы. На узком экране — вкладки сверху с прокруткой вбок, на широком
+   (от 820px) — боковая панель слева: на компьютере, где кабинетом и
+   пользуются, лишняя полоса сверху отнимает высоту у списка заявок. */
 .tabs {
   display: flex; gap: 4px; padding: 0 16px; background: var(--card); border-bottom: 1px solid var(--border);
   overflow-x: auto; position: sticky; top: 57px; z-index: 4;
 }
 .tabs a {
-  display: flex; align-items: center; gap: 6px; padding: 12px 14px; min-height: 48px;
+  display: flex; align-items: center; gap: 8px; padding: 12px 14px; min-height: 48px;
   color: var(--muted); text-decoration: none; font-weight: 600; white-space: nowrap;
   border-bottom: 3px solid transparent;
 }
 .tabs a[aria-current="page"] { color: var(--primary); border-bottom-color: var(--primary); }
+.tabs .ico { width: 20px; height: 20px; fill: currentColor; flex-shrink: 0; display: none; }
+
+@media (min-width: 820px) {
+  #app:not([hidden]) { display: grid; grid-template-columns: 240px minmax(0, 1fr); align-items: start; }
+  .tabs {
+    flex-direction: column; gap: 4px; padding: 16px 12px; overflow: visible;
+    border-bottom: 0; border-right: 1px solid var(--border);
+    height: calc(100vh - 57px); height: calc(100dvh - 57px);
+  }
+  .tabs a { border-bottom: 0; border-radius: 10px; padding: 10px 12px; }
+  .tabs a:hover { background: var(--bg); color: var(--text); }
+  .tabs a[aria-current="page"], .tabs a[aria-current="page"]:hover {
+    background: var(--primary-soft); color: var(--primary);
+  }
+  .tabs .ico { display: block; }
+  .tabs .count { margin-left: auto; }
+  #app .wrap { margin: 0; width: 100%; max-width: 1100px; padding: 24px 32px 48px; }
+}
 .count {
   min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; display: inline-grid; place-items: center;
   background: var(--accent); color: #1F1A17; font-size: 13px; font-weight: 700;

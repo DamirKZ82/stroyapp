@@ -211,6 +211,8 @@ export default function RootLayout() {
           <Stack.Screen name="subscription" />
           <Stack.Screen name="masters" />
           <Stack.Screen name="ordered-bookings" />
+          <Stack.Screen name="portfolio" />
+          <Stack.Screen name="owner-reviews" />
         </Stack.Protected>
         {/* Витрина компонентов — только в разработке. */}
         <Stack.Protected guard={__DEV__}>

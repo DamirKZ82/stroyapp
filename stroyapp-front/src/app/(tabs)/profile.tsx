@@ -223,6 +223,11 @@ export default function ProfileScreen() {
             onPress={() => pushOnce('/incoming-bookings')}
           />
           <Row
+            title={t('profile.reviews')}
+            icon="star-outline"
+            onPress={() => pushOnce('/owner-reviews')}
+          />
+          <Row
             title={t('profile.my_bookings')}
             icon="calendar-check-outline"
             onPress={() => pushOnce('/my-bookings')}

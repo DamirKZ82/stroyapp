@@ -141,10 +141,11 @@ def items_limit_sql(owner: str, now: str) -> str:
 
 def visible_item_sql(pi: str, owner: str, now: str) -> str:
     """
-    Позиция прайса видна: её номер в прайсе меньше лимита тарифа. sort_order
-    сервер ставит сам, подряд с нуля (PUT /providers/{guid}/items).
+    Позиция прайса видна: она опубликована и её номер среди опубликованных
+    меньше лимита тарифа. visible_rank сервер ставит сам, подряд с нуля
+    (PUT /providers/{guid}/items); у неопубликованной он пустой.
     """
-    return f"{pi}.sort_order < {items_limit_sql(owner, now)}"
+    return f"({pi}.is_published AND {pi}.visible_rank < {items_limit_sql(owner, now)})"
 
 
 def verified_sql(p: str, now: str) -> str:

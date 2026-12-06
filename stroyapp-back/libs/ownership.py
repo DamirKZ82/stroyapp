@@ -14,6 +14,7 @@ async def get_provider_by_guid(guid: str) -> Optional[dict]:
         SELECT id, guid, owner_id, category_id, city_id, name, description,
                phone, address, latitude, longitude, price_from, price_unit, is_active,
                hidden_at, hidden_reason,
+               instagram, whatsapp, telegram, tiktok, youtube, website,
                created_at, updated_at
         FROM providers
         WHERE guid = {fit_to_sql(guid)}

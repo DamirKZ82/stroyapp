@@ -123,7 +123,7 @@ export default function BookingFormScreen() {
     };
   }, []);
 
-  const isService = subject?.category.kind === 'service';
+  const isService = subject?.category?.kind === 'service';
 
   const pickDate = (next: string | null) => {
     setDate(next);
@@ -216,7 +216,10 @@ export default function BookingFormScreen() {
   }
 
   const dateText = date ? formatDateHuman(date, lang) : null;
-  const subjectMeta = [dictName(subject.category, lang), dictName(subject.city, lang)].join(' · ');
+  const subjectMeta = [
+    subject.category ? dictName(subject.category, lang) : null,
+    dictName(subject.city, lang),
+  ].filter(Boolean).join(' · ');
 
   // Порядок как на экране: в полосе у кнопки — ошибка верхнего поля.
   const fieldError = needComment

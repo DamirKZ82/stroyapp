@@ -97,8 +97,9 @@ const guidOf = (row: Row) => (isItemRow(row) ? row.item.guid : row.provider.guid
  * экрана, и системная панель вкладок сворачивается при прокрутке, а нажатие
  * на вкладку возвращает наверх.
  *
- * С текстом поиска можно переключиться на «Сравнить цены»: тогда в списке
- * не объявления, а совпавшие позиции прайсов всех магазинов, дешёвые сверху.
+ * Два вида выдачи: сами товары или услуги (дешёвые сверху; товар — из
+ * магазинов выбранного города, услуга — от тех, кто работает в этом городе)
+ * и продавцы, у которых такие позиции есть.
  */
 export default function SearchScreen() {
   const { t } = useTranslation();
@@ -121,11 +122,11 @@ export default function SearchScreen() {
   // draft — то, что в поле сейчас; query — что уже ушло в поиск.
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
-  const [mode, setMode] = useState<Mode>('listings');
-  const canCompare = query.length >= QUERY_MIN;
-  // Без текста сравнивать нечего: режим остаётся выбранным, но не действует,
-  // и вернётся сам, когда человек снова что-то наберёт.
-  const effectiveMode: Mode = canCompare ? mode : 'listings';
+  // По умолчанию — сами товары и услуги: их и ищут, а продавцы — вторым видом.
+  const [mode, setMode] = useState<Mode>('items');
+  // Сервер ищет текст от двух символов: одна буква просто не уходит в запрос.
+  const searchText = query.length >= QUERY_MIN ? query : undefined;
+  const effectiveMode: Mode = mode;
 
   const [cities, setCities] = useState<City[]>([]);
   const [attrTypes, setAttrTypes] = useState<ProviderAttrType[]>([]);
@@ -139,7 +140,7 @@ export default function SearchScreen() {
 
   const [priceMax, setPriceMax] = useState<number | null>(null);
   const [tagIds, setTagIds] = useState<number[]>([]);
-  const [sort, setSort] = useState<SortOption>(DEFAULT_SORT);
+  const [sort, setSort] = useState<SortOption>('price_asc');
 
   const [cityOpen, setCityOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -279,10 +280,10 @@ export default function SearchScreen() {
         };
         const resp =
           effectiveMode === 'items'
-            ? await searchApi.items({ ...common, q: query })
+            ? await searchApi.items({ ...common, q: searchText })
             : await searchApi.providers({
                 ...common,
-                q: query || undefined,
+                q: searchText,
                 attr_ids: tagIds.length ? tagIds : undefined,
               });
         if (seq !== requestSeq.current) return;
@@ -306,7 +307,7 @@ export default function SearchScreen() {
         }
       }
     },
-    [kind, categoryId, cityId, priceMax, sort, effectiveMode, query, tagIds],
+    [kind, categoryId, cityId, priceMax, sort, effectiveMode, searchText, tagIds],
   );
 
   // Любая смена фильтра меняет doSearch — и поиск начинается с первой страницы.
@@ -500,16 +501,14 @@ export default function SearchScreen() {
         clearButtonMode="while-editing"
       />
 
-      {canCompare ? (
-        <Segment
-          value={mode}
-          options={[
-            { value: 'listings', label: kind === 'material' ? t('search.mode_shops') : t('search.mode_crews') },
-            { value: 'items', label: t('search.mode_compare') },
-          ]}
-          onChange={onSelectMode}
-        />
-      ) : null}
+      <Segment
+        value={mode}
+        options={[
+          { value: 'items', label: kind === 'material' ? t('search.mode_goods') : t('search.mode_services') },
+          { value: 'listings', label: kind === 'material' ? t('search.mode_shops') : t('search.mode_crews') },
+        ]}
+        onChange={onSelectMode}
+      />
 
       {/* Без категорий ряда нет, а пустая обёртка всё равно забрала бы зазор. */}
       {kindCategories.length > 0 ? (
@@ -622,7 +621,13 @@ function ItemRow({ row, onPress }: { row: ItemSearchRow; onPress: () => void }) 
     row.item.price !== null
       ? [formatPrice(row.item.price), unitLabel(t, row.item.unit)].filter(Boolean).join(' ')
       : t('provider.price_negotiable');
-  const where = [row.provider.name, dictName(row.city, lang)].join(' · ');
+  // Товар — где он есть в городе поиска; услуга — кто её оказывает.
+  const stores = row.stores ?? [];
+  const storeText = stores.length > 0
+    ? [stores[0].address, stores.length > 1 ? t('search.more_stores', { count: stores.length - 1 }) : null]
+      .filter(Boolean).join(' · ')
+    : null;
+  const where = [row.provider.name, storeText ?? dictName(row.city, lang)].join(' · ');
   return (
     <Pressable
       onPress={onPress}
@@ -630,12 +635,16 @@ function ItemRow({ row, onPress }: { row: ItemSearchRow; onPress: () => void }) 
       accessibilityLabel={`${row.item.name}, ${price}, ${where}`}
       style={({ pressed }) => [styles.itemRow, pressed && styles.dim]}
     >
-      <Thumb path={row.main_thumb} size={56} icon="storefront-outline" />
+      <Thumb
+        path={row.item.thumb_path ?? row.main_thumb}
+        size={56}
+        icon={row.item.kind === 'service' ? 'account-hard-hat' : 'storefront-outline'}
+      />
       <View style={styles.itemBody}>
         <Text style={styles.itemName} numberOfLines={2}>
           {row.item.name}
         </Text>
-        <Text style={styles.itemWhere} numberOfLines={1}>
+        <Text style={styles.itemWhere} numberOfLines={2}>
           {where}
         </Text>
         {row.rating.count > 0 ? (

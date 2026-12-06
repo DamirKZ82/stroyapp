@@ -24,7 +24,7 @@
 <section id="login" class="narrow" hidden>
   <form id="phone-form" class="panel" novalidate>
     <h1>Вход в кабинет</h1>
-    <p class="muted">Здесь удобно разбирать заявки, отвечать клиентам, править прайс и оплачивать тариф с компьютера. Войдите с тем же номером, что в приложении.</p>
+    <p class="muted">Здесь удобно разбирать заявки, отвечать клиентам и на отзывы, вести каталог и портфолио и оплачивать тариф с компьютера. Войдите с тем же номером, что в приложении.</p>
     <label for="phone">Номер телефона</label>
     <input id="phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" spellcheck="false" placeholder="+7 701 123 45 67">
     <button id="phone-submit" class="btn wide" type="submit">Получить код</button>
@@ -60,8 +60,13 @@
   <nav class="tabs" aria-label="Разделы">
     <a href="#bookings" data-view="bookings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 3h-4.18C14.4 1.84 13.3 1 12 1s-2.4.84-2.82 2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-7 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm2 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg><span class="label">Заявки</span> <span id="badge-bookings" class="count" hidden></span></a>
     <a href="#chats" data-view="chats"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/></svg><span class="label">Сообщения</span> <span id="badge-chats" class="count" hidden></span></a>
-    <a href="#price" data-view="price"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.41 11.58l-9-9A2 2 0 0 0 11 2H4a2 2 0 0 0-2 2v7c0 .55.22 1.05.59 1.42l9 9a2 2 0 0 0 2.82 0l7-7a2 2 0 0 0 0-2.84zM5.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg><span class="label">Прайс</span></a>
+    <a href="#price" data-view="price"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.41 11.58l-9-9A2 2 0 0 0 11 2H4a2 2 0 0 0-2 2v7c0 .55.22 1.05.59 1.42l9 9a2 2 0 0 0 2.82 0l7-7a2 2 0 0 0 0-2.84zM5.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg><span class="label">Мой каталог</span></a>
+    <a href="#listings" data-view="listings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4v2h16V4zm1 10v-2l-1-5H4l-1 5v2h1v6h10v-6h4v6h2v-6h1zm-9 4H6v-4h6v4z"/></svg><span class="label">Профиль продавца</span></a>
+    <a href="#stores" data-view="stores"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg><span class="label">Магазины</span></a>
+    <a href="#profile" data-view="profile"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg><span class="label">Портфолио и соцсети</span></a>
+    <a href="#reviews" data-view="reviews"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg><span class="label">Отзывы</span> <span id="badge-reviews" class="count" hidden></span></a>
     <a href="#plan" data-view="plan"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 14H4v-6h16v6zm0-10H4V6h16v2z"/></svg><span class="label">Тариф</span></a>
+    <a href="#account" data-view="account"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg><span class="label">Аккаунт</span></a>
   </nav>
   <main id="view" class="wrap" tabindex="-1"></main>
 </div>

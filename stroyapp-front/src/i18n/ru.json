@@ -73,7 +73,7 @@
     "incoming_bookings": "Входящие заявки",
     "my_bookings": "Мои заявки",
     "logout": "Выйти",
-    "my_listings": "Мои объявления",
+    "my_listings": "Мой каталог",
     "delete_account": "Удалить аккаунт",
     "delete_account_title": "Удалить аккаунт?",
     "delete_account_text": "Будут удалены ваши объявления с фото, заявки, переписка, отзывы и избранное. Восстановить аккаунт нельзя.",
@@ -312,7 +312,7 @@
     "delete_provider": "Удалить объявление",
     "delete_provider_confirm_title": "Удалить объявление?",
     "delete_provider_confirm_text": "Фото и история заявок будут удалены. Это действие нельзя отменить.",
-    "listings_title": "Мои объявления",
+    "listings_title": "Мой каталог",
     "listings_empty_title": "У вас пока нет объявлений",
     "listings_empty_hint": "Добавьте магазин или услугу — и клиенты смогут вас найти",
     "add_listing": "Добавить",
@@ -414,7 +414,10 @@
     "review_reply_edit": "Изменить ответ",
     "review_reply_title": "Ответ на отзыв",
     "review_reply_placeholder": "Ответ увидят все, кто открывает вашу карточку",
-    "review_reply_send": "Опубликовать ответ"
+    "review_reply_send": "Опубликовать ответ",
+    "item_published": "Опубликовать",
+    "item_published_hint": "Клиенты видят позицию в карточке и в поиске",
+    "items_hint_all": "Заведите все свои товары и услуги. Клиенты видят только опубликованные"
   },
   "calendar": {
     "months": [

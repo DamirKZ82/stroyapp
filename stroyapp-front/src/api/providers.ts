@@ -58,6 +58,8 @@ export interface MyProvider
   main_thumb: string | null;
   /** Позиций в прайсе. */
   items_count: number;
+  /** Из них опубликовано (видно клиентам). */
+  published_count?: number;
   /** Админ сверил БИН/ИИН (значок клиентам виден, только пока оплачен Pro). */
   verified?: boolean;
 }
@@ -135,8 +137,9 @@ export const providersApi = {
     const { data } = await apiClient.put<{ items: PriceItem[] }>(
       `/providers/${guid}/items`,
       {
-        items: items.map(({ name, unit, price, description, photo_path, thumb_path }) => ({
+        items: items.map(({ name, unit, price, description, photo_path, thumb_path, is_published }) => ({
           name, unit, price,
+          is_published: is_published ?? true,
           description: description || null,
           photo_path: photo_path ?? null,
           thumb_path: thumb_path ?? null,

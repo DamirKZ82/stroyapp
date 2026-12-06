@@ -104,10 +104,10 @@ async def stats(admin=Depends(auth_admin)):
             (SELECT COUNT(*) FROM users WHERE created_at >= {week})::int AS users_week,
             (SELECT COUNT(*) FROM users WHERE is_blocked)::int AS users_blocked,
             (SELECT COUNT(*) FROM providers)::int AS providers_total,
-            (SELECT COUNT(*) FROM providers p JOIN categories c ON c.id = p.category_id
-              WHERE c.kind = 'material')::int AS shops_total,
-            (SELECT COUNT(*) FROM providers p JOIN categories c ON c.id = p.category_id
-              WHERE c.kind = 'service')::int AS crews_total,
+            (SELECT COUNT(DISTINCT provider_id) FROM provider_items
+              WHERE kind = 'material')::int AS shops_total,
+            (SELECT COUNT(DISTINCT provider_id) FROM provider_items
+              WHERE kind = 'service')::int AS crews_total,
             (SELECT COUNT(*) FROM provider_items)::int AS items_total,
             (SELECT COUNT(*) FROM providers WHERE is_active)::int AS providers_public,
             (SELECT COUNT(*) FROM providers WHERE hidden_at IS NOT NULL)::int AS providers_hidden,

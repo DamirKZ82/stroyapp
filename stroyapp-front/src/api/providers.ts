@@ -1,7 +1,7 @@
 import { apiClient } from './client';
 import type {
-  CategoryBrief, City, Photo, PortfolioWork, PriceItem, PriceUnit,
-  ProviderAttr, ProviderVerification, PublicProviderDetails, Socials,
+  CategoryBrief, City, ListingKind, Photo, PortfolioWork, PriceItem, PriceUnit,
+  ProviderAttr, ProviderVerification, PublicProviderDetails, SellerStore, Socials,
 } from './types';
 
 type UploadFile = { uri: string; name: string; type: string };
@@ -9,8 +9,10 @@ type UploadFile = { uri: string; name: string; type: string };
 /** Время на загрузку пачки фото: две минуты вместо общих двадцати секунд. */
 const UPLOAD_TIMEOUT_MS = 120000;
 
+/** Профиль продавца: один на аккаунт. */
 export interface ProviderBody {
-  category_id: number;
+  category_id?: number | null;
+  /** Домашний город продавца. */
   city_id: number;
   name: string;
   description?: string | null;
@@ -23,6 +25,8 @@ export interface ProviderBody {
   attr_ids?: number[];
   /** Ник, адрес или номер; пустая строка стирает. Поля, которых нет, не меняются. */
   socials?: Partial<Record<keyof Socials, string>>;
+  /** Города, где продавец оказывает услуги; заменяют прежний список. */
+  service_city_ids?: number[];
 }
 
 export type ProviderPatchBody = Partial<ProviderBody> & { is_active?: boolean };
@@ -30,7 +34,7 @@ export type ProviderPatchBody = Partial<ProviderBody> & { is_active?: boolean };
 export interface OwnerProviderFull {
   id: number;
   guid: string;
-  category_id: number;
+  category_id: number | null;
   city_id: number;
   name: string;
   description: string | null;
@@ -48,13 +52,16 @@ export interface OwnerProviderFull {
   items: PriceItem[];
   works: PortfolioWork[];
   socials: Socials;
+  stores: SellerStore[];
+  service_cities: City[];
   /** БИН/ИИН и проверка админом — для значка «Проверенный». */
   verification?: ProviderVerification;
 }
 
 export interface MyProvider
-  extends Omit<OwnerProviderFull, 'photos' | 'attrs' | 'items' | 'works' | 'verification'> {
-  category: CategoryBrief;
+  extends Omit<OwnerProviderFull,
+    'photos' | 'attrs' | 'items' | 'works' | 'verification' | 'stores' | 'service_cities'> {
+  category: CategoryBrief | null;
   main_thumb: string | null;
   /** Позиций в прайсе. */
   items_count: number;
@@ -71,7 +78,31 @@ export interface UploadedPhoto {
   sort_order: number;
 }
 
-/** CRUD объявления владельцем + публичные детали для карточки. */
+export interface StoreBody {
+  city_id?: number;
+  name?: string | null;
+  address?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  phone?: string | null;
+  hours?: string | null;
+}
+
+export interface CatalogItemBody {
+  name?: string;
+  unit?: PriceUnit;
+  price?: number | null;
+  description?: string | null;
+  photo_path?: string | null;
+  thumb_path?: string | null;
+  is_published?: boolean;
+  kind?: ListingKind;
+  category_id?: number | null;
+  /** Товар: магазины, где он есть. */
+  store_guids?: string[];
+}
+
+/** Профиль продавца, его магазины и каталог + публичные детали для карточки. */
 export const providersApi = {
   async my(): Promise<{ items: MyProvider[] }> {
     const { data } = await apiClient.get<{ items: MyProvider[] }>('/providers/my');
@@ -137,8 +168,11 @@ export const providersApi = {
     const { data } = await apiClient.put<{ items: PriceItem[] }>(
       `/providers/${guid}/items`,
       {
-        items: items.map(({ name, unit, price, description, photo_path, thumb_path, is_published }) => ({
-          name, unit, price,
+        items: items.map(({
+          guid, name, unit, price, description, photo_path, thumb_path, is_published,
+          kind, category_id, store_guids,
+        }) => ({
+          guid, name, unit, price, kind, category_id, store_guids,
           is_published: is_published ?? true,
           description: description || null,
           photo_path: photo_path ?? null,
@@ -162,6 +196,44 @@ export const providersApi = {
       form,
       { headers: { 'Content-Type': 'multipart/form-data' }, timeout: UPLOAD_TIMEOUT_MS },
     );
+    return data;
+  },
+
+  // ---- Магазины ----
+
+  async createStore(providerGuid: string, body: StoreBody): Promise<{ guid: string; stores: SellerStore[] }> {
+    const { data } = await apiClient.post<{ guid: string; stores: SellerStore[] }>(
+      `/providers/${providerGuid}/stores`, body,
+    );
+    return data;
+  },
+
+  async patchStore(storeGuid: string, body: StoreBody): Promise<{ stores: SellerStore[] }> {
+    const { data } = await apiClient.patch<{ stores: SellerStore[] }>(`/stores/${storeGuid}`, body);
+    return data;
+  },
+
+  async deleteStore(storeGuid: string): Promise<{ stores: SellerStore[] }> {
+    const { data } = await apiClient.delete<{ stores: SellerStore[] }>(`/stores/${storeGuid}`);
+    return data;
+  },
+
+  // ---- Каталог по одной позиции ----
+
+  async createItem(providerGuid: string, body: CatalogItemBody): Promise<{ item: PriceItem }> {
+    const { data } = await apiClient.post<{ item: PriceItem }>(
+      `/providers/${providerGuid}/catalog`, body,
+    );
+    return data;
+  },
+
+  async patchItem(itemGuid: string, body: CatalogItemBody): Promise<{ item: PriceItem }> {
+    const { data } = await apiClient.patch<{ item: PriceItem }>(`/catalog/${itemGuid}`, body);
+    return data;
+  },
+
+  async deleteItem(itemGuid: string): Promise<{ deleted: true }> {
+    const { data } = await apiClient.delete<{ deleted: true }>(`/catalog/${itemGuid}`);
     return data;
   },
 
@@ -209,7 +281,7 @@ export const providersApi = {
     return data;
   },
 
-  /** Публичные детали объявления (карточка магазина или бригады). */
+  /** Публичная карточка продавца. */
   async getPublic(guid: string): Promise<{ provider: PublicProviderDetails & { city: City } }> {
     const { data } = await apiClient.get<{ provider: PublicProviderDetails & { city: City } }>(
       `/search/providers/${guid}`,

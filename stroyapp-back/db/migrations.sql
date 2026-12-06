@@ -685,3 +685,166 @@ CREATE INDEX IF NOT EXISTS idx_provider_work_photos_work ON provider_work_photos
 ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS visible_rank INT;
 UPDATE provider_items SET visible_rank = sort_order WHERE visible_rank IS NULL AND is_published;
+
+-- =========================================================================
+-- Продавец вместо объявлений (Damir, 2026-12-06)
+--
+-- providers теперь — профиль продавца: один на аккаунт (uq_providers_owner).
+-- Что продаётся, решают позиции каталога: у каждой свой вид (kind) и
+-- категория. Товары лежат в магазинах продавца (seller_stores, item_stores),
+-- услуги оказываются в городах продавца (provider_service_cities). Поиск
+-- по городу берёт товары магазинов этого города и услуги, отмеченные в нём.
+--
+-- providers.category_id больше не обязателен (у нового профиля его нет);
+-- city_id — город продавца, в нём же по умолчанию первый магазин.
+-- =========================================================================
+ALTER TABLE providers ALTER COLUMN category_id DROP NOT NULL;
+
+ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS kind        VARCHAR(20);
+ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS category_id INT REFERENCES categories(id);
+CREATE INDEX IF NOT EXISTS idx_provider_items_category ON provider_items(category_id);
+
+CREATE TABLE IF NOT EXISTS seller_stores (
+    id           SERIAL PRIMARY KEY,
+    guid         CHAR(36) UNIQUE NOT NULL,
+    provider_id  INT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    city_id      INT NOT NULL REFERENCES cities(id),
+    name         VARCHAR(200),
+    address      VARCHAR(500),
+    latitude     DECIMAL(10, 7),
+    longitude    DECIMAL(10, 7),
+    phone        VARCHAR(20),
+    hours        VARCHAR(200),
+    sort_order   INT DEFAULT 0,
+    created_at   CHAR(19) NOT NULL,
+    updated_at   CHAR(19) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seller_stores_provider ON seller_stores(provider_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_seller_stores_city     ON seller_stores(city_id);
+
+-- Товар есть в наличии в этих магазинах.
+CREATE TABLE IF NOT EXISTS item_stores (
+    item_id   INT NOT NULL REFERENCES provider_items(id) ON DELETE CASCADE,
+    store_id  INT NOT NULL REFERENCES seller_stores(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, store_id)
+);
+CREATE INDEX IF NOT EXISTS idx_item_stores_store ON item_stores(store_id);
+
+-- Города, где продавец оказывает услуги.
+CREATE TABLE IF NOT EXISTS provider_service_cities (
+    provider_id  INT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    city_id      INT NOT NULL REFERENCES cities(id),
+    PRIMARY KEY (provider_id, city_id)
+);
+CREATE INDEX IF NOT EXISTS idx_service_cities_city ON provider_service_cities(city_id);
+
+-- Разовые переносы данных: отметка, что перенос уже был. Иначе он
+-- повторялся бы при каждом запуске (например, заводил бы магазин профилю,
+-- у которого продавец свои магазины удалил).
+CREATE TABLE IF NOT EXISTS data_migrations (
+    name        VARCHAR(100) PRIMARY KEY,
+    applied_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+
+DO $$
+DECLARE
+    r       record;
+    keep_id INT;
+    old_id  INT;
+    c       record;
+    twin    INT;
+    now_s   CHAR(19) := to_char(now() AT TIME ZONE 'UTC' + interval '5 hours', 'YYYY-MM-DD"T"HH24:MI:SS');
+BEGIN
+    IF EXISTS (SELECT 1 FROM data_migrations WHERE name = 'sellers_v1') THEN
+        RETURN;
+    END IF;
+
+    -- 1) Позиции получают вид и категорию своего объявления.
+    UPDATE provider_items pi
+       SET category_id = p.category_id, kind = cat.kind
+      FROM providers p JOIN categories cat ON cat.id = p.category_id
+     WHERE p.id = pi.provider_id AND pi.category_id IS NULL;
+
+    -- 2) Магазин материалов: его адрес — первый магазин, все товары в нём.
+    INSERT INTO seller_stores (guid, provider_id, city_id, name, address, latitude, longitude, phone,
+                               sort_order, created_at, updated_at)
+    SELECT md5(random()::text || p.id)::uuid::text, p.id, p.city_id, p.name, p.address,
+           p.latitude, p.longitude, p.phone, 0, now_s, now_s
+      FROM providers p JOIN categories cat ON cat.id = p.category_id
+     WHERE cat.kind = 'material';
+    INSERT INTO item_stores (item_id, store_id)
+    SELECT pi.id, s.id
+      FROM provider_items pi JOIN seller_stores s ON s.provider_id = pi.provider_id
+     WHERE pi.kind = 'material'
+    ON CONFLICT DO NOTHING;
+
+    -- 3) Услуги: город объявления — город оказания.
+    INSERT INTO provider_service_cities (provider_id, city_id)
+    SELECT p.id, p.city_id
+      FROM providers p JOIN categories cat ON cat.id = p.category_id
+     WHERE cat.kind = 'service'
+    ON CONFLICT DO NOTHING;
+
+    -- 4) Несколько объявлений одного продавца сливаются в один профиль —
+    --    самый ранний. Заявки, отзывы, переписка и избранное переезжают.
+    FOR r IN SELECT owner_id, array_agg(id ORDER BY id) AS ids
+               FROM providers GROUP BY owner_id HAVING COUNT(*) > 1 LOOP
+        keep_id := r.ids[1];
+        FOREACH old_id IN ARRAY r.ids[2:array_length(r.ids, 1)] LOOP
+            UPDATE provider_items SET provider_id = keep_id,
+                   sort_order = sort_order + (SELECT COALESCE(MAX(sort_order), -1) + 1
+                                                FROM provider_items WHERE provider_id = keep_id)
+             WHERE provider_id = old_id;
+            UPDATE provider_photos SET provider_id = keep_id WHERE provider_id = old_id;
+            UPDATE provider_works  SET provider_id = keep_id WHERE provider_id = old_id;
+            UPDATE seller_stores   SET provider_id = keep_id WHERE provider_id = old_id;
+            INSERT INTO provider_service_cities (provider_id, city_id)
+                 SELECT keep_id, city_id FROM provider_service_cities WHERE provider_id = old_id
+            ON CONFLICT DO NOTHING;
+            INSERT INTO provider_attr_links (provider_id, attr_id)
+                 SELECT keep_id, attr_id FROM provider_attr_links WHERE provider_id = old_id
+            ON CONFLICT DO NOTHING;
+            INSERT INTO favorites (user_id, provider_id, created_at)
+                 SELECT user_id, keep_id, created_at FROM favorites WHERE provider_id = old_id
+            ON CONFLICT DO NOTHING;
+            DELETE FROM favorites WHERE provider_id = old_id;
+            UPDATE bookings SET provider_id = keep_id WHERE provider_id = old_id;
+            UPDATE reviews  SET provider_id = keep_id WHERE provider_id = old_id;
+            -- Переписка: один чат на пару «клиент — продавец». Если у клиента
+            -- уже есть чат с профилем, сообщения переносятся в него.
+            FOR c IN SELECT id, client_id FROM chats WHERE provider_id = old_id LOOP
+                SELECT id INTO twin FROM chats WHERE provider_id = keep_id AND client_id = c.client_id;
+                IF twin IS NULL THEN
+                    UPDATE chats SET provider_id = keep_id WHERE id = c.id;
+                ELSE
+                    UPDATE chat_messages SET chat_id = twin WHERE chat_id = c.id;
+                    UPDATE chats t SET
+                        last_message_at = GREATEST(t.last_message_at, s.last_message_at),
+                        last_message_preview = CASE WHEN s.last_message_at > t.last_message_at
+                                                    THEN s.last_message_preview ELSE t.last_message_preview END
+                      FROM chats s WHERE t.id = twin AND s.id = c.id;
+                    DELETE FROM chats WHERE id = c.id;
+                END IF;
+                twin := NULL;
+            END LOOP;
+            DELETE FROM provider_attr_links WHERE provider_id = old_id;
+            DELETE FROM provider_service_cities WHERE provider_id = old_id;
+            DELETE FROM providers WHERE id = old_id;
+        END LOOP;
+    END LOOP;
+
+    -- Порядок и номера среди опубликованных после слияния — подряд с нуля.
+    UPDATE provider_items pi SET sort_order = x.rn - 1
+      FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY provider_id ORDER BY sort_order, id) AS rn
+              FROM provider_items) x
+     WHERE x.id = pi.id;
+    UPDATE provider_items SET visible_rank = NULL;
+    UPDATE provider_items pi SET visible_rank = x.rn - 1
+      FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY provider_id ORDER BY sort_order, id) AS rn
+              FROM provider_items WHERE is_published) x
+     WHERE x.id = pi.id;
+
+    INSERT INTO data_migrations (name) VALUES ('sellers_v1');
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_providers_owner ON providers(owner_id);

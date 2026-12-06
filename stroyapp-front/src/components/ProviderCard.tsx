@@ -14,7 +14,7 @@ interface ProviderCardProps {
   isFavorite?: boolean;
 }
 
-/** Карточка магазина или бригады в поиске и избранном. */
+/** Карточка продавца в поиске и избранном. */
 export function ProviderCard({ item, onPress, onToggleFavorite, isFavorite }: ProviderCardProps) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -40,7 +40,11 @@ export function ProviderCard({ item, onPress, onToggleFavorite, isFavorite }: Pr
       photo={item.main_photo}
       thumb={item.main_thumb}
       title={item.provider.name}
-      subtitle={`${dictName(item.category, lang)} · ${dictName(item.city, lang)}`}
+      subtitle={[
+        item.category ? dictName(item.category, lang) : null,
+        dictName(item.city, lang),
+        item.provider.address,
+      ].filter(Boolean).join(' · ')}
       rating={item.rating}
       verified={!!item.provider.verified}
       price={priceFrom == null ? null : formatPrice(priceFrom)}

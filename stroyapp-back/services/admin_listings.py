@@ -40,7 +40,7 @@ PROVIDER_STATUS_FILTER = {
 
 _PROVIDER_FROM = """
     FROM providers p
-    JOIN categories cat ON cat.id = p.category_id
+    LEFT JOIN categories cat ON cat.id = p.category_id
     JOIN cities c ON c.id = p.city_id
     JOIN users u ON u.id = p.owner_id
 """
@@ -51,7 +51,12 @@ async def fetch_providers(conditions: list, page: int = 1, page_size: int = 100)
         SELECT p.id, p.guid, p.name, p.price_from, p.price_unit,
                p.is_active, p.hidden_at, p.hidden_reason, p.created_at,
                p.bin, p.verify_requested_at, p.verified_at,
-               cat.name_ru AS category, cat.kind AS kind, c.name_ru AS city,
+               COALESCE((SELECT string_agg(DISTINCT c2.name_ru, ', ') FROM provider_items x
+                         JOIN categories c2 ON c2.id = x.category_id WHERE x.provider_id = p.id),
+                        cat.name_ru, 'без категории') AS category,
+               (SELECT CASE WHEN COUNT(DISTINCT x.kind) > 1 THEN 'both' ELSE MIN(x.kind) END
+                  FROM provider_items x WHERE x.provider_id = p.id) AS kind,
+               c.name_ru AS city,
                (SELECT COUNT(*) FROM provider_items x WHERE x.provider_id = p.id)::int AS items,
                u.id AS owner_id, u.phone AS owner_phone, u.full_name AS owner_name,
                ph.thumb_path AS thumb,

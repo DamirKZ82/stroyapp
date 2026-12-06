@@ -99,6 +99,24 @@ export interface PriceItem {
   /** «Опубликовать»: false — позиция хранится, но клиентам не видна. */
   is_published?: boolean;
   sort_order?: number;
+  /** Товар или услуга; задаётся категорией. */
+  kind?: ListingKind;
+  category_id?: number | null;
+  category?: { id: number; name_ru: string; name_kz: string } | null;
+  /** Товар: в каких магазинах продавца он есть. У услуги пусто. */
+  store_guids?: string[];
+}
+
+/** Магазин (точка продаж) продавца. */
+export interface SellerStore {
+  guid: string;
+  city: City;
+  name: string | null;
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  phone: string | null;
+  hours: string | null;
 }
 
 /** Соцсети объявления — готовые ссылки (сервер собирает их из ника или номера). */
@@ -145,11 +163,16 @@ export interface ProviderBrief {
   is_active?: boolean;
   /** «Проверенный»: админ сверил БИН/ИИН и у владельца оплачен Pro. */
   verified?: boolean;
+  /** Поиск с городом: сколько магазинов продавца в этом городе. */
+  stores_in_city?: number;
+  /** Сколько позиций каталога подошло под поиск. */
+  matched_count?: number;
 }
 
 export interface ProviderCardData {
   provider: ProviderBrief;
-  category: CategoryBrief;
+  /** Категория самой дешёвой подходящей позиции; null — без категории. */
+  category: CategoryBrief | null;
   city: City;
   main_photo: string | null;
   main_thumb: string | null;
@@ -165,11 +188,34 @@ export interface ProviderSearchResponse {
   page_size: number;
 }
 
-/** Строка поиска по прайсам: позиция + чьё объявление. */
+/** Магазин, где есть найденный товар (в выбранном городе). */
+export interface ItemStore {
+  guid: string;
+  name: string | null;
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  phone: string | null;
+  hours: string | null;
+  city_id: number;
+}
+
+/** Строка поиска по каталогам: позиция + продавец + где она есть. */
 export interface ItemSearchRow {
-  item: { guid: string; name: string; unit: PriceUnit; price: number | null };
-  provider: { guid: string; name: string; address: string | null };
-  category: CategoryBrief;
+  item: {
+    guid: string;
+    name: string;
+    unit: PriceUnit;
+    price: number | null;
+    description?: string | null;
+    photo_path?: string | null;
+    thumb_path?: string | null;
+    kind?: ListingKind;
+  };
+  provider: { guid: string; name: string; address: string | null; verified?: boolean };
+  /** Товар: магазины с ним (в городе поиска, если он выбран). */
+  stores?: ItemStore[];
+  category: CategoryBrief | null;
   city: City;
   main_thumb: string | null;
   rating: { avg: number; count: number };
@@ -201,7 +247,12 @@ export interface PublicProviderDetails {
   items: PriceItem[];
   works: PortfolioWork[];
   socials: Socials;
-  category: CategoryBrief;
+  /** Магазины продавца (где есть его товары). */
+  stores?: SellerStore[];
+  /** Города, где продавец оказывает услуги. */
+  service_cities?: City[];
+  category: CategoryBrief | null;
+  /** Домашний город продавца. */
   city: City;
   /** «Проверенный»: админ сверил БИН/ИИН и у владельца оплачен Pro. */
   verified?: boolean;
@@ -302,7 +353,7 @@ export interface ReviewsResponse {
   distribution?: Record<string, number>;
 }
 
-/** Отзыв на одно из своих объявлений — владельцу. */
+/** Отзыв о продавце — владельцу. */
 export interface IncomingReview extends Omit<Review, 'id'> {
   provider: { guid: string; name: string };
 }

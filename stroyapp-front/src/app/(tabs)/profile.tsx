@@ -213,6 +213,11 @@ export default function ProfileScreen() {
             onPress={() => pushOnce('/my-listings')}
           />
           <Row
+            title={t('owner.seller_profile_title')}
+            icon="account-tie-outline"
+            onPress={() => pushOnce('/provider-form')}
+          />
+          <Row
             title={PAY_IN_APP ? t('subscription.title') : t('subscription.title_plan')}
             icon="star-circle-outline"
             onPress={() => pushOnce('/subscription')}

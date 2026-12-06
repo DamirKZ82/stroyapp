@@ -1,11 +1,10 @@
 import { MaterialCommunityIcons as Icon } from '@expo/vector-icons';
 import { Stack, useFocusEffect } from 'expo-router';
-import { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -13,108 +12,67 @@ import {
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import { ApiError, dictsApi, providersApi } from '@/api';
-import type { Category, CategoryBrief, City, ListingKind, PriceUnit } from '@/api/types';
+import { ApiError, providersApi, subscriptionApi } from '@/api';
+import type { OwnerProviderFull } from '@/api';
+import type { ListingKind, PriceItem, SellerPlan } from '@/api/types';
 import { Button } from '@/components/Button';
-import { Card, Row, SectionLabel } from '@/components/Card';
+import { Card } from '@/components/Card';
 import { Badge, EmptyState, ErrorBanner, Loader } from '@/components/Feedback';
 import { LIST_CONTENT_FILL, Screen } from '@/components/Screen';
-import { Sheet } from '@/components/Sheet';
+import { Segment } from '@/components/Segment';
 import { Thumb } from '@/components/Thumb';
 import { space, text, type ThemeColors } from '@/theme';
 import { useColors, useThemedStyles } from '@/theme/scheme';
-import { KIND_ICON, KIND_KEY, KINDS } from '@/utils/category';
+import { KIND_ICON, KIND_KEY } from '@/utils/category';
 import { formatPrice } from '@/utils/format';
 import { dictName } from '@/utils/i18nDict';
-import { mdiOrFallback } from '@/utils/icons';
 import { useLang } from '@/utils/lang';
 import { pushOnce } from '@/utils/nav';
 import { unitLabel } from '@/utils/priceUnit';
 
-/**
- * Строка единого списка. Справочные поля (город, категория) лежат как есть,
- * а не готовым текстом: название на нужном языке собирается при отрисовке,
- * и смена языка не требует перезагрузки списка.
- */
-interface Listing {
-  guid: string;
-  name: string;
-  cityId: number;
-  category: CategoryBrief;
-  thumb: string | null;
-  priceFrom: number | null;
-  priceUnit: PriceUnit | null;
-  itemsCount: number;
-  isActive: boolean;
-}
+type Filter = 'all' | ListingKind;
 
 /**
- * Объявления продавца: магазины и бригады одним списком. Разница между ними
- * только в категории, форма одна.
+ * «Мой каталог»: все товары и услуги продавца. Каждая позиция — со своим
+ * «Опубликовать»: клиенты видят только опубликованные. Сверху — профиль
+ * продавца и его магазины: без магазинов товар не найдут в поиске по городу,
+ * без городов услуг — услугу.
  */
-export default function MyListingsScreen() {
+export default function MyCatalogScreen() {
   const { t } = useTranslation();
-  const lang = useLang();
   const styles = useThemedStyles(makeStyles);
   const colors = useColors();
 
-  const [items, setItems] = useState<Listing[]>([]);
-  const [cities, setCities] = useState<Record<number, City>>({});
-  const [categories, setCategories] = useState<Category[]>([]);
+  const [provider, setProvider] = useState<OwnerProviderFull | null>(null);
+  /** Профиля ещё нет: каталог заводить некуда. */
+  const [noProfile, setNoProfile] = useState(false);
+  const [plan, setPlan] = useState<SellerPlan | null>(null);
+  const [filter, setFilter] = useState<Filter>('all');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
+  /** Позиции, у которых сейчас меняется «Опубликовать». */
+  const [toggling, setToggling] = useState<Set<string>>(new Set());
 
-  // Фокус и «потянуть вниз» могут запустить два запроса сразу: показываем
-  // ответ только последнего, иначе старый ответ затрёт свежий — например,
-  // вернёт в список только что удалённое объявление.
   const lastRequest = useRef(0);
 
   const load = useCallback(async () => {
     const request = ++lastRequest.current;
     try {
-      const [provs, cityList] = await Promise.all([
-        providersApi.my(),
-        // Справочник городов — только подписи в строках: его сбой не должен
-        // прятать сами объявления за полосой ошибки. Строки тогда без города,
-        // а прежний справочник (если был) остаётся.
-        dictsApi
-          .cities()
-          .then((r) => r.items)
-          .catch(() => null),
+      const mine = await providersApi.my();
+      const guid = mine.items[0]?.guid;
+      const [full, sub] = await Promise.all([
+        guid ? providersApi.get(guid) : Promise.resolve(null),
+        // Тариф — только подсказка про лимит: без него экран работает.
+        subscriptionApi.get().catch(() => null),
       ]);
       if (request !== lastRequest.current) return;
-
-      if (cityList) {
-        const cityMap: Record<number, City> = {};
-        for (const city of cityList) cityMap[city.id] = city;
-        setCities(cityMap);
-      }
-
-      const providerItems = provs.items.map(
-        (p): Listing => ({
-          guid: p.guid,
-          name: p.name,
-          cityId: p.city_id,
-          category: p.category,
-          thumb: p.main_thumb,
-          priceFrom: p.price_from,
-          priceUnit: p.price_unit,
-          itemsCount: p.items_count,
-          isActive: p.is_active,
-        }),
-      );
-
-      setItems(providerItems);
-      // Ошибку снимаем после удачного ответа, а не перед запросом: иначе при
-      // повторе после сбоя на время запроса показывалось бы «объявлений
-      // нет» с кнопкой добавления — а мы этого ещё не знаем.
+      setProvider(full?.provider ?? null);
+      setNoProfile(!full);
+      setPlan(sub?.plan ?? null);
       setError(null);
     } catch (e) {
       if (request !== lastRequest.current) return;
-      // Прежний список при ошибке не трогаем: полоса ошибки над тем, что
-      // уже показано, полезнее пустого экрана.
       setError(e instanceof ApiError ? e.message : t('common.error_generic'));
     } finally {
       if (request === lastRequest.current) {
@@ -124,57 +82,61 @@ export default function MyListingsScreen() {
     }
   }, [t]);
 
-  // Категории нужны только для шторки добавления — грузим отдельно и молча:
-  // без них экран остаётся рабочим, просто категорию спросит сама форма.
-  const loadCategories = useCallback(async () => {
-    try {
-      const resp = await dictsApi.categories();
-      setCategories(resp.items);
-    } catch {
-      /* необязательно */
-    }
-  }, []);
-
-  // Только по фокусу, без отдельного useEffect: фокус срабатывает и при
-  // первом открытии, и при возврате из формы — список сразу видит правки.
+  // По фокусу: и при первом открытии, и при возврате из формы позиции.
   useFocusEffect(
     useCallback(() => {
       void load();
-      void loadCategories();
-    }, [load, loadCategories]),
+    }, [load]),
   );
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     void load();
-    void loadCategories();
-  }, [load, loadCategories]);
+  }, [load]);
 
-  const startAdding = useCallback(() => {
-    if (categories.length > 0) {
-      setPickerOpen(true);
-    } else {
-      // Справочник не доехал — не блокируем добавление.
-      pushOnce('/provider-form');
+  const togglePublished = useCallback(async (item: PriceItem) => {
+    const guid = item.guid;
+    if (!guid) return;
+    setToggling((prev) => new Set(prev).add(guid));
+    try {
+      const res = await providersApi.patchItem(guid, { is_published: !(item.is_published ?? true) });
+      setProvider((prev) =>
+        prev ? { ...prev, items: prev.items.map((it) => (it.guid === guid ? res.item : it)) } : prev,
+      );
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : t('common.error_generic'));
+    } finally {
+      setToggling((prev) => {
+        const next = new Set(prev);
+        next.delete(guid);
+        return next;
+      });
     }
-  }, [categories.length]);
+  }, [t]);
 
-  const openCreate = (cat: Category) => {
-    setPickerOpen(false);
-    pushOnce({ pathname: '/provider-form', params: { categoryId: String(cat.id) } });
-  };
+  const providerGuid = provider?.guid;
+  const openItem = useCallback((item: PriceItem) => {
+    if (!providerGuid || !item.guid) return;
+    pushOnce({ pathname: '/item-form', params: { providerGuid, itemGuid: item.guid } });
+  }, [providerGuid]);
 
-  const openListing = useCallback((item: Listing) => {
-    // Отдельного экрана продавца у объявления нет: сразу форма с прайсом.
-    pushOnce({ pathname: '/provider-form', params: { providerGuid: item.guid } });
-  }, []);
-
-  const renderItem: ListRenderItem<Listing> = useCallback(
-    ({ item }) => <ListingRow item={item} city={cities[item.cityId]} onPress={openListing} />,
-    [cities, openListing],
+  const items = useMemo(
+    () => (provider?.items ?? []).filter((it) => filter === 'all' || (it.kind ?? 'material') === filter),
+    [provider?.items, filter],
   );
 
-  const keyExtractor = useCallback((item: Listing) => item.guid, []);
+  const renderItem: ListRenderItem<PriceItem> = useCallback(
+    ({ item }) => (
+      <CatalogRow
+        item={item}
+        stores={provider?.stores.length ?? 0}
+        busy={!!item.guid && toggling.has(item.guid)}
+        onPress={openItem}
+        onToggle={togglePublished}
+      />
+    ),
+    [openItem, togglePublished, toggling, provider?.stores.length],
+  );
 
   const screenOptions = { headerShown: true, title: t('owner.listings_title') };
 
@@ -187,35 +149,133 @@ export default function MyListingsScreen() {
     );
   }
 
-  const addButton = <Button label={t('owner.add_listing')} icon="plus" onPress={startAdding} />;
-
-  // Пустой заголовок списку не отдаём: обёртка нулевой высоты всё равно
-  // получила бы свой gap, и первая карточка съехала бы вниз.
-  // Список пуст и есть ошибка — значит, не загрузилось вовсе: даём явный
-  // повтор, потому что потянуть вниз пустой экран мало кто догадается.
-  const header =
-    error || items.length > 0 ? (
-      <View style={styles.header}>
+  if (noProfile) {
+    return (
+      <Screen scroll>
+        <Stack.Screen options={screenOptions} />
         <ErrorBanner message={error} />
-        {items.length > 0 ? (
-          addButton
-        ) : (
-          <Button
-            label={t('common.retry')}
-            variant="outline"
-            busy={refreshing}
-            onPress={onRefresh}
-          />
-        )}
+        <EmptyState
+          title={t('owner.catalog_need_profile_title')}
+          subtitle={t('owner.catalog_need_profile_hint')}
+          action={
+            <Button label={t('owner.seller_profile_create')} icon="plus" onPress={() => pushOnce('/provider-form')} />
+          }
+        />
+      </Screen>
+    );
+  }
+
+  if (!provider) {
+    return (
+      <Screen scroll>
+        <Stack.Screen options={screenOptions} />
+        <ErrorBanner message={error ?? t('common.error_generic')} />
+        <Button label={t('common.retry')} variant="outline" busy={refreshing} onPress={onRefresh} />
+      </Screen>
+    );
+  }
+
+  const guid = provider.guid;
+  const addItem = () => pushOnce({ pathname: '/item-form', params: { providerGuid: guid } });
+  const all = provider.items;
+  const published = all.filter((it) => it.is_published ?? true).length;
+  const hasMaterials = all.some((it) => (it.kind ?? 'material') === 'material');
+  const hasServices = all.some((it) => it.kind === 'service');
+  const materialsNoStore = all.filter(
+    (it) => (it.kind ?? 'material') === 'material' && (it.is_published ?? true) && !(it.store_guids?.length),
+  ).length;
+
+  const header = (
+    <View style={styles.header}>
+      <ErrorBanner message={error} />
+
+      <Card style={styles.profile}>
+        <Thumb path={provider.photos[0]?.thumb_path ?? null} size={56} icon="storefront-outline" iconSize={28} />
+        <View style={styles.profileText}>
+          <Text style={styles.profileName} numberOfLines={1}>{provider.name}</Text>
+          <Text style={styles.meta} numberOfLines={1}>
+            {t('owner.catalog_counts', { count: all.length, published })}
+          </Text>
+          {!provider.is_active ? <Badge label={t('owner.provider_inactive')} tone="warning" /> : null}
+        </View>
+      </Card>
+      <View style={styles.actions}>
+        <Button
+          label={t('owner.seller_profile_title')}
+          variant="outline"
+          small
+          icon="account-edit-outline"
+          onPress={() => pushOnce({ pathname: '/provider-form', params: { providerGuid: guid } })}
+        />
+        <Button
+          label={t('owner.stores_button', { count: provider.stores.length })}
+          variant="outline"
+          small
+          icon="store-marker-outline"
+          onPress={() => pushOnce({ pathname: '/my-stores', params: { providerGuid: guid } })}
+        />
       </View>
-    ) : null;
+
+      {/* Без магазина товар не найдут в поиске по городу, без городов —
+          услугу: продавец должен узнать об этом здесь, а не от покупателей. */}
+      {hasMaterials && provider.stores.length === 0 ? (
+        <Card style={styles.warn}>
+          <Text style={styles.warnText}>{t('owner.catalog_no_stores')}</Text>
+          <Button
+            label={t('owner.store_add')}
+            variant="outline"
+            small
+            onPress={() => pushOnce({ pathname: '/store-form', params: { providerGuid: guid } })}
+          />
+        </Card>
+      ) : materialsNoStore > 0 ? (
+        <Card style={styles.warn}>
+          <Text style={styles.warnText}>{t('owner.catalog_items_no_store', { count: materialsNoStore })}</Text>
+        </Card>
+      ) : null}
+      {hasServices && provider.service_cities.length === 0 ? (
+        <Card style={styles.warn}>
+          <Text style={styles.warnText}>{t('owner.catalog_no_service_cities')}</Text>
+          <Button
+            label={t('owner.seller_profile_title')}
+            variant="outline"
+            small
+            onPress={() => pushOnce({ pathname: '/provider-form', params: { providerGuid: guid } })}
+          />
+        </Card>
+      ) : null}
+      {plan && published > plan.items_limit ? (
+        <Card style={styles.warn}>
+          <Text style={styles.warnText}>{t('owner.items_hidden_by_plan', { count: plan.items_limit })}</Text>
+          <Button label={t('subscription.open')} variant="outline" small onPress={() => pushOnce('/subscription')} />
+        </Card>
+      ) : null}
+
+      {all.length > 0 ? (
+        <>
+          <Button label={t('owner.catalog_add')} icon="plus" onPress={addItem} />
+          {hasMaterials && hasServices ? (
+            <Segment<Filter>
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'all', label: t('owner.catalog_filter_all') },
+                { value: 'material', label: t(KIND_KEY.material) },
+                { value: 'service', label: t(KIND_KEY.service) },
+              ]}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </View>
+  );
 
   return (
     <Screen>
       <Stack.Screen options={screenOptions} />
       <FlatList
         data={items}
-        keyExtractor={keyExtractor}
+        keyExtractor={(it, i) => it.guid ?? String(i)}
         renderItem={renderItem}
         contentContainerStyle={LIST_CONTENT_FILL}
         refreshControl={
@@ -228,71 +288,44 @@ export default function MyListingsScreen() {
         }
         ListHeaderComponent={header}
         ListEmptyComponent={
-          // При ошибке «объявлений нет» было бы неправдой: мы этого не знаем.
-          error ? null : (
+          all.length === 0 ? (
             <EmptyState
-              title={t('owner.listings_empty_title')}
-              subtitle={t('owner.listings_empty_hint')}
-              action={addButton}
+              title={t('owner.catalog_empty_title')}
+              subtitle={t('owner.catalog_empty_hint')}
+              action={<Button label={t('owner.catalog_add')} icon="plus" onPress={addItem} />}
             />
-          )
+          ) : null
         }
       />
-
-      <Sheet
-        visible={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        title={t('owner.choose_category')}
-      >
-        {/* Sheet сам не прокручивается, а категорий может стать больше, чем
-            влезает в шторку на небольшом экране. */}
-        <ScrollView style={styles.sheetList}>
-          {/* Сначала вид — магазин или бригада, — под ним его категории. */}
-          {KINDS.map((kind: ListingKind) => {
-            const group = categories.filter((cat) => cat.kind === kind);
-            if (group.length === 0) return null;
-            return (
-              <View key={kind} style={styles.group}>
-                <View style={styles.groupLabel}>
-                  <SectionLabel>{t(KIND_KEY[kind])}</SectionLabel>
-                </View>
-                {group.map((cat, index) => (
-                  <Row
-                    key={cat.id}
-                    first={index === 0}
-                    title={dictName(cat, lang)}
-                    // Имя иконки с сервера набор MDI может не знать.
-                    icon={mdiOrFallback(cat.icon)}
-                    onPress={() => openCreate(cat)}
-                  />
-                ))}
-              </View>
-            );
-          })}
-        </ScrollView>
-      </Sheet>
     </Screen>
   );
 }
 
-interface ListingRowProps {
-  item: Listing;
-  /** Города может не быть в справочнике (скрыт, удалён) — строка без него. */
-  city: City | undefined;
-  onPress: (item: Listing) => void;
+interface CatalogRowProps {
+  item: PriceItem;
+  /** Сколько всего магазинов у продавца. */
+  stores: number;
+  busy: boolean;
+  onPress: (item: PriceItem) => void;
+  onToggle: (item: PriceItem) => void;
 }
 
-/** Карточка объявления: превью, название, пояснения и стрелка. */
-const ListingRow = memo(function ListingRow({ item, city, onPress }: ListingRowProps) {
+/** Строка каталога: фото, название, категория, цена, где есть, «Опубликовать». */
+const CatalogRow = memo(function CatalogRow({ item, stores, busy, onPress, onToggle }: CatalogRowProps) {
   const { t } = useTranslation();
   const lang = useLang();
   const styles = useThemedStyles(makeStyles);
   const colors = useColors();
-
-  const cityName = city ? dictName(city, lang) : '';
-  const meta = [dictName(item.category, lang), cityName].filter(Boolean).join(' · ');
-  const unit = unitLabel(t, item.priceUnit);
-  const kind: ListingKind = item.category.kind ?? 'material';
+  const kind: ListingKind = item.kind ?? 'material';
+  const published = item.is_published ?? true;
+  const price = item.price != null
+    ? [formatPrice(item.price), unitLabel(t, item.unit)].filter(Boolean).join(' ')
+    : t('provider.price_negotiable');
+  const where = kind === 'material'
+    ? (item.store_guids?.length
+      ? t('owner.item_stores_count', { count: item.store_guids.length, total: stores })
+      : t('owner.item_no_stores'))
+    : null;
 
   return (
     <Pressable
@@ -301,54 +334,33 @@ const ListingRow = memo(function ListingRow({ item, city, onPress }: ListingRowP
       style={({ pressed }) => pressed && styles.pressed}
     >
       <Card style={styles.card}>
-        <Thumb
-          path={item.thumb}
-          size={THUMB}
-          icon={KIND_ICON[kind]}
-          iconSize={32}
-        />
-
+        <Thumb path={item.thumb_path ?? null} size={56} icon={KIND_ICON[kind]} iconSize={26} />
         <View style={styles.body}>
-          <Text style={styles.name} numberOfLines={1}>
-            {item.name}
-          </Text>
-          {meta ? (
-            <Text style={styles.meta} numberOfLines={1}>
-              {meta}
-            </Text>
-          ) : null}
-
+          <Text style={styles.name} numberOfLines={2}>{item.name}</Text>
           <Text style={styles.meta} numberOfLines={1}>
-            {item.itemsCount > 0
-              ? t('owner.items_count', { count: item.itemsCount })
-              : t('owner.no_items')}
+            {[t(KIND_KEY[kind]), item.category ? dictName(item.category, lang) : null].filter(Boolean).join(' · ')}
           </Text>
-          {item.priceFrom == null ? (
-            <Text style={styles.meta} numberOfLines={1}>
-              {t('provider.price_negotiable')}
-            </Text>
-          ) : (
-            // Слова «от» здесь нет: в русском оно стоит перед числом, в
-            // казахском после, и одной строкой на оба языка не склеить.
-            // Владелец сам вводил эту цену как «цена от».
-            <Text style={styles.meta} numberOfLines={1}>
-              <Text style={styles.price}>{formatPrice(item.priceFrom)}</Text>
-              {unit ? ` · ${unit}` : ''}
-            </Text>
-          )}
-
-          {!item.isActive ? (
-            <View style={styles.badge}>
-              {/* warning, а не danger: «снято с публикации» — состояние,
-                  которое владелец выбрал сам, а не ошибка. */}
-              <Badge label={t('owner.provider_inactive')} tone="warning" />
-            </View>
-          ) : null}
+          <Text style={styles.price} numberOfLines={1}>{price}</Text>
+          {where ? <Text style={styles.meta} numberOfLines={1}>{where}</Text> : null}
         </View>
-
-        {/* Стрелка — украшение: подпись строки Android собирает из детей,
-            и значок шрифта прочёлся бы в ней непонятным знаком. iOS пропускает
-            при этом только accessibilityElementsHidden. */}
+        {/* Своя кнопка, а не Switch: системный ниже 44 и hitSlop не слушает. */}
+        <Pressable
+          onPress={() => onToggle(item)}
+          disabled={busy}
+          accessibilityRole="switch"
+          accessibilityLabel={t('owner.item_published')}
+          accessibilityState={{ checked: published, disabled: busy }}
+          style={({ pressed }) => [styles.publish, (pressed || busy) && styles.pressed]}
+        >
+          <Icon
+            name={published ? 'eye-outline' : 'eye-off-outline'}
+            size={22}
+            color={published ? colors.primary : colors.muted}
+          />
+          <Text style={[styles.publishText, published && { color: colors.primary }]}>
+            {published ? t('owner.item_published_short') : t('owner.item_hidden_short')}
+          </Text>
+        </Pressable>
         <Icon
           name="chevron-right"
           size={20}
@@ -361,25 +373,21 @@ const ListingRow = memo(function ListingRow({ item, city, onPress }: ListingRowP
   );
 });
 
-const THUMB = 72;
-
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     header: { gap: space.gap },
+    profile: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
+    profileText: { flex: 1, minWidth: 0, gap: 2, alignItems: 'flex-start' },
+    profileName: { fontSize: text.subtitle, fontWeight: '700', color: colors.text },
+    actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    warn: { gap: 8, backgroundColor: `${colors.warning}1F` },
+    warnText: { fontSize: text.caption, lineHeight: 20, color: colors.text },
     pressed: { opacity: 0.7 },
-    // Отступ меньше обычного у карточки: превью само даёт ей высоту, и с
-    // полным отступом строка выходила бы рыхлой.
-    card: { flexDirection: 'row', alignItems: 'center', padding: 12 },
+    card: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
     body: { flex: 1, minWidth: 0, gap: 2 },
     name: { fontSize: text.body, fontWeight: '600', color: colors.text },
     meta: { fontSize: text.caption, color: colors.muted },
-    price: { fontWeight: '600', color: colors.primary },
-    badge: { marginTop: 4 },
-    group: { marginBottom: space.gap },
-    groupLabel: { paddingHorizontal: space.page, paddingBottom: 4 },
-    // Список выходит за поля шторки (у Sheet они space.page), а строки
-    // возвращают отступ себе: подсветка нажатия и разделители идут от края
-    // до края. flexShrink — чтобы длинный список сжимался под maxHeight
-    // шторки и прокручивался, а не уезжал за экран.
-    sheetList: { flexGrow: 0, flexShrink: 1, marginHorizontal: -space.page },
+    price: { fontSize: text.caption, fontWeight: '600', color: colors.primary },
+    publish: { alignItems: 'center', justifyContent: 'center', gap: 2, minWidth: 64, minHeight: 48 },
+    publishText: { fontSize: 11, color: colors.muted },
   });

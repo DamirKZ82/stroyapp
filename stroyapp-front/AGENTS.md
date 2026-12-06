@@ -199,17 +199,20 @@ router.setParams({ providerGuid }); // форма «создать» стала 
 | Экран | Путь | Параметры |
 | --- | --- | --- |
 | Поиск / Избранное / Сообщения / Профиль | `/`, `/favorites`, `/messages`, `/profile` | — |
-| Магазин / бригада | `/provider` | `providerGuid`, `fromChat?` (guid чата, из которого открыли) |
+| Карточка продавца | `/provider` | `providerGuid`, `fromChat?` (guid чата, из которого открыли) |
 | Новая заявка | `/booking-form` | `providerGuid`, `initialDate?` (YYYY-MM-DD), `initialComment?` (текст заявки, например позиция прайса). Если у человека есть клиенты как у мастера, форма сама предложит выбрать, для кого заявка |
 | Чат | `/chat` | `chatGuid` |
 | Мои заявки | `/my-bookings` | — |
 | Отзыв | `/review-form` | `bookingGuid`, `subjectName?` |
 | Жалоба | `/report` | `targetType` (`provider` / `review` / `chat`), `targetGuid`, `subjectName?` |
 | Заблокированные | `/blocked-users` | — |
-| Мои объявления | `/my-listings` | — |
+| Мой каталог (товары и услуги продавца, «Опубликовать») | `/my-listings` | — |
 | Входящие заявки | `/incoming-bookings` | — |
 | Заявка (владельцу) | `/booking` | `bookingGuid` |
-| Форма объявления (с прайсом) | `/provider-form` | `providerGuid?`, `categoryId?` |
+| Профиль продавца (один на аккаунт; города услуг, фото, соцсети) | `/provider-form` | `providerGuid?` (без него форма сама найдёт свой профиль) |
+| Товар или услуга в каталоге | `/item-form` | `providerGuid`, `itemGuid?` |
+| Мои магазины | `/my-stores` | `providerGuid` |
+| Магазин (адрес, часы, точка) | `/store-form` | `providerGuid`, `storeGuid?` |
 | Тариф и оплата продавца | `/subscription` | — |
 | Мастера и клиенты (мастер заказывает от имени клиента) | `/masters` | — |
 | Заявки мастера для клиентов | `/ordered-bookings` | — |

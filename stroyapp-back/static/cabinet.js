@@ -403,7 +403,7 @@
     return h('div', { class: 'empty' },
       h('b', {}, 'Сначала заполните профиль продавца'),
       h('p', {}, 'Укажите, кто вы: магазин материалов или услуги, город и контакты. Потом заведите каталог товаров и услуг.'),
-      h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или бригада'));
+      h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или услуга'));
   }
 
   // ---------------------------------------------------------------------
@@ -928,7 +928,7 @@
     if (arg) return viewListingForm(root, arg === 'new' ? null : arg);
     const provs = await providers(true);
     if (current !== 'listings') return;
-    const add = h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или бригада');
+    const add = h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или услуга');
     if (!provs.length) {
       root.replaceChildren(h('div', { class: 'head' }, h('h2', {}, 'Профиль продавца'), add),
         h('div', { class: 'empty' }, h('b', {}, 'Профиль ещё не заполнен'),
@@ -1059,7 +1059,7 @@
     const parts = [
       h('div', { class: 'head' },
         h('div', {}, h('a', { class: 'link small', href: '#listings' }, '← Профиль продавца'),
-          h('h2', {}, p ? p.name : 'Новый магазин или бригада')),
+          h('h2', {}, p ? p.name : 'Новый магазин или услуга')),
         p ? h('div', { class: 'actions tight' },
           h('a', { class: 'btn outline small', href: '#price/' + encodeURIComponent(p.guid) }, 'Мой каталог'),
           h('a', { class: 'btn outline small', href: '#profile/' + encodeURIComponent(p.guid) }, 'Портфолио и соцсети')) : null),
@@ -1157,7 +1157,7 @@
   }
 
   function deletePanel(p) {
-    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить магазин или бригаду');
+    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить магазин или услугу');
     del.addEventListener('click', () => busy(del, async () => {
       if (!window.confirm(`Удалить «${p.name}» вместе с фото, каталогом и портфолио? Вернуть будет нельзя.`)) return;
       try {

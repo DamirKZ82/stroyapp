@@ -4,7 +4,9 @@
 - categories — категории материалов и услуг
 - provider_attr_types — признаки объявлений (доставка, договор, гарантия…)
 
-Идемпотентно: используем INSERT ... ON CONFLICT DO NOTHING.
+Идемпотентно: INSERT ... ON CONFLICT. Категории при каждом старте
+обновляют название, иконку и порядок — в админке их не правят, а так
+новые подписи и порядок доходят до уже работающей базы.
 """
 import pathlib
 
@@ -105,24 +107,49 @@ MATERIAL_CATEGORIES = [
     ('tools',       'Инструмент',                  'Құрал-саймандар',                'hammer-wrench',         9),
 ]
 
-SERVICE_CATEGORIES = [
+# Услуги: всё, что делают руками или сдают в аренду. Внутри — группы со
+# своими признаками (бригаде нужен «бесплатный замер», прокату — «без залога»).
+# Группа — только в сидах; в базе у категории есть лишь kind = 'service'.
+WORK_CATEGORIES = [
     ('turnkey',     'Ремонт под ключ',             'Кілтке дейін жөндеу',            'home-city',            11),
-    ('finishing',   'Отделочные работы',           'Әрлеу жұмыстары',                'roller-brush',         12),
+    ('finishing',   'Отделочные работы',           'Әрлеу жұмыстары',                'brush-variant',        12),
     ('electrician', 'Электрики',                   'Электриктер',                    'lightning-bolt',       13),
     ('plumber',     'Сантехники',                  'Сантехниктер',                   'pipe-wrench',          14),
     ('tiler',       'Плиточники',                  'Плитка қалаушылар',              'grid',                 15),
-    ('roofer',      'Кровельщики',                 'Шатыр шеберлері',                'home-roof',            16),
-    ('facade',      'Фасадные работы',             'Қасбет жұмыстары',               'office-building',      17),
-    ('demolition',  'Демонтаж',                    'Бөлшектеу',                      'hammer',               18),
-    ('machinery',   'Доставка и спецтехника',      'Жеткізу және арнайы техника',    'dump-truck',           19),
+    ('ceilings',    'Натяжные потолки',            'Керілмелі төбелер',              'ceiling-light',        16),
+    ('windows',     'Окна и двери',                'Терезелер мен есіктер',          'window-closed-variant', 17),
+    ('hvac',        'Отопление и кондиционеры',    'Жылыту және кондиционерлер',     'radiator',             18),
+    ('roofer',      'Кровельщики',                 'Шатыр шеберлері',                'home-roof',            19),
+    ('facade',      'Фасадные работы',             'Қасбет жұмыстары',               'office-building',      20),
+    ('masonry',     'Фундамент и кладка',          'Іргетас және қалау',             'wall',                 21),
+    ('welding',     'Сварка и металлоконструкции', 'Дәнекерлеу және металл құрылымдар', 'fire',              22),
+    ('furniture',   'Мебель на заказ',             'Тапсырыспен жиһаз',              'wardrobe-outline',     23),
+    ('demolition',  'Демонтаж',                    'Бөлшектеу',                      'hammer',               24),
 ]
+
+DESIGN_CATEGORIES = [
+    ('design',      'Дизайн интерьера',            'Интерьер дизайны',               'palette-swatch-outline', 31),
+    ('project',     'Проекты и сметы',             'Жобалар мен сметалар',           'ruler-square-compass', 32),
+]
+
+RENTAL_CATEGORIES = [
+    ('tool_rental', 'Аренда инструмента',          'Құрал-сайман жалға беру',        'toolbox-outline',      41),
+    ('scaffold_rental', 'Аренда лесов и опалубки', 'Ағаш-сатылар мен қалып жалға беру', 'ladder',            42),
+    ('machinery',   'Доставка и спецтехника',      'Жеткізу және арнайы техника',    'dump-truck',           43),
+]
+
+CLEANING_CATEGORIES = [
+    ('cleaning',    'Уборка и вывоз мусора',       'Жинау және қоқыс шығару',        'broom',                51),
+]
+
+SERVICE_CATEGORIES = WORK_CATEGORIES + DESIGN_CATEGORIES + RENTAL_CATEGORIES + CLEANING_CATEGORIES
 
 CATEGORIES = (
     [(c, 'material', ru, kz, icon, order) for c, ru, kz, icon, order in MATERIAL_CATEGORIES]
     + [(c, 'service', ru, kz, icon, order) for c, ru, kz, icon, order in SERVICE_CATEGORIES]
 )
 
-# Признаки объявления — одинаковые внутри вида категории:
+# Признаки объявления — одинаковые внутри группы категорий:
 # (attr_code, name_ru, name_kz, icon, sort_order).
 MATERIAL_ATTRS = [
     ('delivery',    'Доставка',           'Жеткізу',             'truck-delivery',  1),
@@ -132,7 +159,7 @@ MATERIAL_ATTRS = [
     ('wholesale',   'Опт',                'Көтерме сауда',       'package-variant', 5),
 ]
 
-SERVICE_ATTRS = [
+WORK_ATTRS = [
     ('contract',     'Работа по договору',   'Шарт бойынша жұмыс',  'file-sign',        1),
     ('warranty',     'Гарантия на работы',   'Жұмысқа кепілдік',    'shield-check',     2),
     ('own_material', 'Со своим материалом',  'Өз материалымен',     'package-variant',  3),
@@ -140,9 +167,40 @@ SERVICE_ATTRS = [
     ('estimate',     'Составим смету',       'Смета жасаймыз',      'calculator',       5),
 ]
 
+DESIGN_ATTRS = [
+    ('contract',     'Работа по договору',   'Шарт бойынша жұмыс',  'file-sign',          1),
+    ('render_3d',    '3D-визуализация',      '3D-визуализация',     'cube-outline',       2),
+    ('supervision',  'Авторский надзор',     'Авторлық қадағалау',  'eye-check-outline',  3),
+    ('free_measure', 'Бесплатный замер',     'Тегін өлшеу',         'tape-measure',       4),
+    ('estimate',     'Составим смету',       'Смета жасаймыз',      'calculator',         5),
+]
+
+RENTAL_ATTRS = [
+    ('delivery',     'Доставка',             'Жеткізу',             'truck-delivery',   1),
+    ('no_deposit',   'Без залога',           'Кепілсіз',            'cash-remove',      2),
+    ('with_operator', 'С оператором',        'Операторымен',        'account-hard-hat', 3),
+    ('cashless',     'Безналичный расчёт',   'Қолма-қолсыз есеп',   'credit-card',      4),
+    ('contract',     'По договору',          'Шарт бойынша',        'file-sign',        5),
+]
+
+CLEANING_ATTRS = [
+    ('contract',     'Работа по договору',   'Шарт бойынша жұмыс',  'file-sign',        1),
+    ('own_material', 'Со своими средствами', 'Өз құралдарымен',     'spray-bottle',     2),
+    ('urgent',       'Срочный выезд',        'Шұғыл шығу',          'clock-fast',       3),
+    ('cashless',     'Безналичный расчёт',   'Қолма-қолсыз есеп',   'credit-card',      4),
+]
+
+# Спецтехника появилась раньше аренды, и у неё в базах уже есть признаки
+# бригады: оставляем их, чтобы не было двух наборов в одной категории.
+_CREW_ATTR_CATEGORIES = WORK_CATEGORIES + [c for c in RENTAL_CATEGORIES if c[0] == 'machinery']
+_RENTAL_ATTR_CATEGORIES = [c for c in RENTAL_CATEGORIES if c[0] != 'machinery']
+
 PROVIDER_ATTR_TYPES = (
     [(c[0], *a) for c in MATERIAL_CATEGORIES for a in MATERIAL_ATTRS]
-    + [(c[0], *a) for c in SERVICE_CATEGORIES for a in SERVICE_ATTRS]
+    + [(c[0], *a) for c in _CREW_ATTR_CATEGORIES for a in WORK_ATTRS]
+    + [(c[0], *a) for c in DESIGN_CATEGORIES for a in DESIGN_ATTRS]
+    + [(c[0], *a) for c in _RENTAL_ATTR_CATEGORIES for a in RENTAL_ATTRS]
+    + [(c[0], *a) for c in CLEANING_CATEGORIES for a in CLEANING_ATTRS]
 )
 
 
@@ -165,7 +223,9 @@ async def seed_categories():
             INSERT INTO categories (code, kind, name_ru, name_kz, icon, sort_order)
             VALUES ({fit_to_sql(code)}, {fit_to_sql(kind)}, {fit_to_sql(ru)}, {fit_to_sql(kz)},
                     {fit_to_sql(icon)}, {fit_to_sql(order)})
-            ON CONFLICT (code) DO NOTHING
+            ON CONFLICT (code) DO UPDATE
+               SET name_ru = EXCLUDED.name_ru, name_kz = EXCLUDED.name_kz,
+                   icon = EXCLUDED.icon, sort_order = EXCLUDED.sort_order
         """)
     print(f"[{get_timestamp_now()}] 🌱 Categories seeded")
 

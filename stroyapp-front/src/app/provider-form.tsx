@@ -31,7 +31,7 @@ import { Sheet } from '@/components/Sheet';
 import { space, text, type ThemeColors } from '@/theme';
 import { useThemedStyles } from '@/theme/scheme';
 import { confirmDestructive, showThen } from '@/utils/alert';
-import { KIND_KEY, KINDS } from '@/utils/category';
+import { defaultUnit, KIND_KEY, KINDS } from '@/utils/category';
 import { parseCoord, splitCoordPaste } from '@/utils/coords';
 import { dictName } from '@/utils/i18nDict';
 import { useLang } from '@/utils/lang';
@@ -42,7 +42,6 @@ import { pickPhotos, type PickedPhoto } from '@/utils/pickPhotos';
 import { UNITS, unitName } from '@/utils/priceUnit';
 
 /** Единица по умолчанию: материалы чаще продают штуками, работы — за м². */
-const DEFAULT_UNIT: Record<ListingKind, PriceUnit> = { material: 'piece', service: 'm2' };
 
 /** Столько фото на карточку принимает сервер; лишние он отклоняет всей пачкой. */
 const PHOTO_LIMIT = 20;
@@ -150,7 +149,7 @@ export default function ProviderFormScreen() {
   // Вид выбирают раньше категории: категорий двух видов вместе слишком много.
   const [kind, setKind] = useState<ListingKind>('material');
   const [priceFrom, setPriceFrom] = useState('');
-  const [priceUnit, setPriceUnit] = useState<PriceUnit>(DEFAULT_UNIT.material);
+  const [priceUnit, setPriceUnit] = useState<PriceUnit>(defaultUnit('material'));
   const [items, setItems] = useState<ItemDraft[]>([]);
   // Прайс уходит отдельным запросом и целиком: шлём, только если его меняли.
   const [itemsDirty, setItemsDirty] = useState(false);
@@ -234,9 +233,10 @@ export default function ProviderFormScreen() {
         setPhone(v.phone ?? '');
         setAddress(v.address ?? '');
         setPriceFrom(v.price_from != null ? String(v.price_from) : '');
-        const vKind = selectable.find((c) => c.id === v.category_id)?.kind ?? 'material';
+        const vCategory = selectable.find((c) => c.id === v.category_id);
+        const vKind = vCategory?.kind ?? 'material';
         setKind(vKind);
-        setPriceUnit(v.price_unit ?? DEFAULT_UNIT[vKind]);
+        setPriceUnit(v.price_unit ?? defaultUnit(vKind, vCategory?.code));
         setItems(v.items.map(toDraft));
         setItemsDirty(false);
         setLat(v.latitude != null ? String(v.latitude) : '');
@@ -250,7 +250,7 @@ export default function ProviderFormScreen() {
         if (preset) {
           startCategoryId = preset.id;
           setKind(preset.kind);
-          setPriceUnit(DEFAULT_UNIT[preset.kind]);
+          setPriceUnit(defaultUnit(preset.kind, preset.code));
         }
       }
       setCategoryId(startCategoryId);
@@ -294,6 +294,9 @@ export default function ProviderFormScreen() {
     clearErrors('category');
     if (cat.id !== categoryId) {
       setCategoryId(cat.id);
+      // Новому объявлению — единицу, привычную для категории: аренда идёт
+      // посуточно, спецтехника — рейсами. У готового не трогаем выбранное.
+      if (!editingGuid) setPriceUnit(defaultUnit(cat.kind, cat.code));
       // Атрибуты у каждой категории свои: прежний список и отметки в нём к
       // новой не относятся, и сервер отклонил бы карточку с чужими.
       setAttrTypes([]);
@@ -326,7 +329,8 @@ export default function ProviderFormScreen() {
       return;
     }
     // Единица — как у прошлой строки: прайс обычно идёт одним родом товара.
-    const unit = items[items.length - 1]?.unit ?? DEFAULT_UNIT[kind];
+    const code = categories.find((c) => c.id === categoryId)?.code;
+    const unit = items[items.length - 1]?.unit ?? defaultUnit(kind, code);
     setItems((prev) => [
       ...prev,
       {

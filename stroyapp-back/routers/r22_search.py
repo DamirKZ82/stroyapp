@@ -33,6 +33,7 @@ from handlers.h01_errors import WarnException
 from libs.common import fit_to_sql
 from libs.date import get_timestamp_now
 from libs.plans import paid_sql, verified_sql, visible_item_sql
+from libs.showcase import provider_works, socials_of, socials_select
 
 
 router = APIRouter(prefix='/search')
@@ -439,7 +440,7 @@ async def public_provider_details(guid: str):
     rows = await query_db(f"""
         SELECT p.id, p.guid, p.name, p.description, p.phone, p.address,
                p.latitude, p.longitude, p.price_from, p.price_unit,
-               p.is_active, p.created_at, p.updated_at,
+               p.is_active, p.created_at, p.updated_at, {socials_select('p')},
                {verified_sql('p', now)} AS verified,
                cat.id AS category_id, cat.code AS category_code, cat.kind AS category_kind,
                cat.name_ru AS category_name_ru, cat.name_kz AS category_name_kz,
@@ -469,7 +470,8 @@ async def public_provider_details(guid: str):
         ORDER BY a.sort_order, a.id
     """)
     price_items = await query_db(f"""
-        SELECT pi.guid, pi.name, pi.unit, pi.price, pi.sort_order
+        SELECT pi.guid, pi.name, pi.unit, pi.price, pi.description,
+               pi.photo_path, pi.thumb_path, pi.sort_order
         FROM provider_items pi
         JOIN providers p ON p.id = pi.provider_id
         WHERE pi.provider_id = {fit_to_sql(r['id'])}
@@ -496,6 +498,8 @@ async def public_provider_details(guid: str):
             'photos': photos,
             'attrs': attrs,
             'items': price_items,
+            'works': await provider_works(r['id']),
+            'socials': socials_of(r),
             'category': {
                 'id': r['category_id'],
                 'code': r['category_code'],

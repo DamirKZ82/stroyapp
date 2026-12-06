@@ -632,3 +632,47 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_client_masters_live
 -- Заявка, которую оформил мастер от имени клиента: кто оформил.
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS ordered_by INT;
 CREATE INDEX IF NOT EXISTS idx_bookings_ordered_by ON bookings(ordered_by);
+
+-- =========================================================================
+-- Витрина профиля: каталог, портфолио, соцсети
+--
+-- Каталог — тот же прайс (provider_items), у позиции теперь есть описание и
+--     фото. Фото позиции лежит в папке объявления (uploads/providers/{id}),
+--     загружается отдельно (POST /providers/{guid}/items/photo), а путь
+--     приходит вместе с прайсом при сохранении.
+-- Портфолио — выполненные работы: заголовок, описание и до 10 фото.
+-- Соцсети — готовые ссылки: сервер сам собирает адрес из ника или номера
+--     (routers/r23_providers.py, _social_url).
+-- =========================================================================
+ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS description TEXT;
+ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS photo_path  VARCHAR(500);
+ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS thumb_path  VARCHAR(500);
+
+ALTER TABLE providers ADD COLUMN IF NOT EXISTS instagram  VARCHAR(300);
+ALTER TABLE providers ADD COLUMN IF NOT EXISTS whatsapp   VARCHAR(300);
+ALTER TABLE providers ADD COLUMN IF NOT EXISTS telegram   VARCHAR(300);
+ALTER TABLE providers ADD COLUMN IF NOT EXISTS tiktok     VARCHAR(300);
+ALTER TABLE providers ADD COLUMN IF NOT EXISTS youtube    VARCHAR(300);
+ALTER TABLE providers ADD COLUMN IF NOT EXISTS website    VARCHAR(300);
+
+CREATE TABLE IF NOT EXISTS provider_works (
+    id           SERIAL PRIMARY KEY,
+    guid         CHAR(36) UNIQUE NOT NULL,
+    provider_id  INT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    title        VARCHAR(200) NOT NULL,
+    description  TEXT,
+    sort_order   INT DEFAULT 0,
+    created_at   CHAR(19) NOT NULL,
+    updated_at   CHAR(19) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_provider_works_provider ON provider_works(provider_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS provider_work_photos (
+    id           SERIAL PRIMARY KEY,
+    work_id      INT NOT NULL REFERENCES provider_works(id) ON DELETE CASCADE,
+    file_path    VARCHAR(500) NOT NULL,
+    thumb_path   VARCHAR(500) NOT NULL,
+    sort_order   INT DEFAULT 0,
+    created_at   CHAR(19) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_provider_work_photos_work ON provider_work_photos(work_id, sort_order);

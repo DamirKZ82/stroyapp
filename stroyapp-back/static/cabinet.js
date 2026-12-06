@@ -365,8 +365,8 @@
   });
 
   const VIEWS = {
-    bookings: viewBookings, chats: viewChats, price: viewPrice,
-    profile: viewProfile, reviews: viewReviews, plan: viewPlan,
+    bookings: viewBookings, chats: viewChats, listings: viewListings, price: viewPrice,
+    profile: viewProfile, reviews: viewReviews, plan: viewPlan, account: viewAccount,
   };
 
   function route() {
@@ -402,7 +402,8 @@
   function noListings() {
     return h('div', { class: 'empty' },
       h('b', {}, 'У вас пока нет объявлений'),
-      h('p', {}, 'Создайте магазин или бригаду в приложении StroyApp: «Профиль» → «Мои объявления». Потом здесь появятся заявки, переписка и прайс.'));
+      h('p', {}, 'Создайте магазин материалов или карточку услуг — здесь или в приложении. Потом появятся заявки, переписка и каталог.'),
+      h('a', { class: 'btn', href: '#listings/new' }, '+ Новое объявление'));
   }
 
   // ---------------------------------------------------------------------
@@ -612,13 +613,48 @@
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
     });
 
+    // Заблокировать и пожаловаться — как в приложении.
+    const blockBtn = h('button', { class: 'link small', type: 'button' },
+      chat.peer_block_by_me ? 'Разблокировать' : 'Заблокировать');
+    blockBtn.addEventListener('click', () => busy(blockBtn, async () => {
+      const unblock = chat.peer_block_by_me;
+      if (!unblock && !window.confirm(`Заблокировать ${other.name || 'собеседника'}? Вы не сможете писать друг другу.`)) return;
+      try {
+        await api(unblock ? 'DELETE' : 'POST', `/chats/${encodeURIComponent(guid)}/peer-block`);
+        toast(unblock ? 'Разблокирован' : 'Заблокирован');
+        openThread(thread, guid);
+      } catch (e) { toast(e.message, true); }
+    }));
+    const reportBox = h('div', { class: 'reject-box', hidden: true });
+    const reportBtn = h('button', { class: 'link small', type: 'button', onclick: () => {
+      reportBox.hidden = !reportBox.hidden;
+    } }, 'Пожаловаться');
+    {
+      const reason = h('select', { 'aria-label': 'Причина' },
+        [['offensive', 'Оскорбления или непристойное'], ['fraud', 'Мошенничество'], ['spam', 'Спам или реклама'], ['other', 'Другое']]
+          .map(([v, l]) => h('option', { value: v }, l)));
+      const comment = h('textarea', { rows: 2, maxlength: 1000, placeholder: 'Что случилось (для «Другое» обязательно)', 'aria-label': 'Комментарий' });
+      const send = h('button', { class: 'btn small', type: 'button' }, 'Отправить жалобу');
+      send.addEventListener('click', () => busy(send, async () => {
+        try {
+          await api('POST', '/complaints', { target_type: 'chat', target_guid: guid, reason: reason.value, comment: comment.value.trim() || null });
+          reportBox.hidden = true;
+          comment.value = '';
+          toast('Жалоба отправлена — модератор разберётся');
+        } catch (e) { toast(e.message, true); }
+      }));
+      put(reportBox, reason, comment, h('div', { class: 'actions tight' }, send));
+    }
+
     thread.replaceChildren(
       h('div', { class: 'thread-head' },
         h('button', { class: 'link small chat-back', type: 'button', onclick: () => { location.hash = '#chats'; } }, '← Все переписки'),
         h('b', {}, other.name || 'Клиент'),
         h('span', { class: 'meta' }, [chat.provider && chat.provider.name, other.phone && showPhone(other.phone)].filter(Boolean).join(' · ')),
         chat.booking ? h('span', { class: 'meta' }, 'Заявка к ' + showDate(chat.booking.event_date) + ' — ' +
-          ((STATUS[chat.booking.status] || [chat.booking.status])[0]).toLowerCase()) : null),
+          ((STATUS[chat.booking.status] || [chat.booking.status])[0]).toLowerCase()) : null,
+        h('div', { class: 'actions start tight' }, blockBtn, reportBtn),
+        reportBox),
       msgs,
       chat.can_write ? h('div', { class: 'composer' }, text, sendBtn)
         : h('div', { class: 'composer meta' }, 'Писать в эту переписку нельзя: кто-то из вас заблокировал другого.'),
@@ -861,6 +897,331 @@
     if (m10 === 1 && m100 !== 11) return one;
     if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
     return many;
+  }
+
+  // ---------------------------------------------------------------------
+  // Объявления: список, создание, правка, фото, признаки, «Проверенный»
+  // ---------------------------------------------------------------------
+
+  const PHOTO_LIMIT = 20;
+  const KIND_NAME = { material: 'Материалы', service: 'Услуги' };
+  let dicts = null;
+
+  async function loadDicts() {
+    if (!dicts) {
+      const [cats, cities] = await Promise.all([api('GET', '/dicts/categories'), api('GET', '/dicts/cities')]);
+      dicts = { categories: cats.items, cities: cities.items };
+    }
+    return dicts;
+  }
+
+  async function viewListings(root, arg) {
+    if (arg) return viewListingForm(root, arg === 'new' ? null : arg);
+    const provs = await providers(true);
+    if (current !== 'listings') return;
+    const add = h('a', { class: 'btn', href: '#listings/new' }, '+ Новое объявление');
+    if (!provs.length) {
+      root.replaceChildren(h('div', { class: 'head' }, h('h2', {}, 'Мои объявления'), add),
+        h('div', { class: 'empty' }, h('b', {}, 'Объявлений пока нет'),
+          h('p', {}, 'Создайте магазин материалов или карточку услуг — клиенты найдут вас в поиске.')));
+      return;
+    }
+    root.replaceChildren(
+      h('div', { class: 'head' }, h('h2', {}, 'Мои объявления'), add),
+      h('div', { class: 'cards' }, provs.map((p) => h('a', { class: 'card listing', href: '#listings/' + encodeURIComponent(p.guid) },
+        h('div', { class: 'listing-row' },
+          p.main_thumb ? h('img', { class: 'listing-thumb', src: p.main_thumb, alt: '' }) : h('div', { class: 'listing-thumb' }),
+          h('div', {},
+            h('div', { class: 'name' }, p.name),
+            h('div', { class: 'meta' }, [p.category && p.category.name_ru, `${p.items_count} ${plural(p.items_count, 'позиция', 'позиции', 'позиций')}`].filter(Boolean).join(' · ')),
+            h('div', { class: 'meta' },
+              h('span', { class: 'badge ' + (p.is_active ? 'success' : 'muted') }, p.is_active ? 'В поиске' : 'Снято с публикации'),
+              p.verified ? h('span', { class: 'badge primary' }, 'Проверенный') : null)))))));
+  }
+
+  async function viewListingForm(root, guid) {
+    const [d, found] = await Promise.all([
+      loadDicts(),
+      guid ? api('GET', '/providers/' + encodeURIComponent(guid)) : Promise.resolve(null),
+    ]);
+    if (current !== 'listings') return;
+    const p = found ? found.provider : null;
+
+    const f = (id, label, input, hint) => h('div', { class: 'field' },
+      h('label', { for: id }, label), input, hint ? h('div', { class: 'meta' }, hint) : null);
+    const category = h('select', { id: 'l-cat' },
+      h('option', { value: '' }, 'Выберите категорию'),
+      ['material', 'service'].map((kind) => h('optgroup', { label: KIND_NAME[kind] },
+        d.categories.filter((c) => c.kind === kind).map((c) =>
+          h('option', { value: c.id, selected: p && p.category_id === c.id }, c.name_ru)))));
+    const city = h('select', { id: 'l-city' }, h('option', { value: '' }, 'Выберите город'),
+      d.cities.map((c) => h('option', { value: c.id, selected: p && p.city_id === c.id }, c.name_ru)));
+    const name = h('input', { id: 'l-name', maxlength: 200, value: p ? p.name : '', placeholder: 'Например: Стройбаза «Кирпичный двор»' });
+    const description = h('textarea', { id: 'l-desc', rows: 5, maxlength: 5000, placeholder: 'Чем занимаетесь, ассортимент, условия доставки или работы' });
+    description.value = p && p.description ? p.description : '';
+    const phone = h('input', { id: 'l-phone', maxlength: 20, value: p && p.phone ? p.phone : '', placeholder: '+7 701 123 45 67', inputmode: 'tel' });
+    const address = h('input', { id: 'l-addr', maxlength: 500, value: p && p.address ? p.address : '', placeholder: 'Улица, дом' });
+    const coords = h('input', { id: 'l-coords', value: p && p.latitude != null ? `${p.latitude}, ${p.longitude}` : '',
+      placeholder: '51.128207, 71.430411', spellcheck: 'false' });
+    const priceFrom = h('input', { id: 'l-price', inputmode: 'numeric', value: p && p.price_from != null ? p.price_from : '', placeholder: 'Если каталог пуст' });
+    priceFrom.addEventListener('input', () => { priceFrom.value = priceFrom.value.replace(/\D/g, '').slice(0, 9); });
+    const priceUnit = h('select', { id: 'l-unit' }, UNITS.map(([code, label]) =>
+      h('option', { value: code, selected: (p ? p.price_unit : 'piece') === code }, label)));
+
+    // Признаки зависят от категории: перечитываем при её смене.
+    let attrIds = p ? p.attrs.map((a) => a.id) : [];
+    const attrsBox = h('div', { class: 'chips' });
+    async function drawAttrs() {
+      const cat = d.categories.find((c) => String(c.id) === category.value);
+      if (!cat) { put(attrsBox, h('span', { class: 'meta' }, 'Выберите категорию — появятся особенности')); return; }
+      const r = await api('GET', '/dicts/provider-attr-types?category=' + encodeURIComponent(cat.code));
+      attrIds = attrIds.filter((id) => r.items.some((a) => a.id === id));
+      put(attrsBox, r.items.length ? r.items.map((a) => {
+        const chip = h('button', { class: 'chip', type: 'button', 'aria-pressed': String(attrIds.includes(a.id)) }, a.name_ru);
+        chip.addEventListener('click', () => {
+          attrIds = attrIds.includes(a.id) ? attrIds.filter((x) => x !== a.id) : [...attrIds, a.id];
+          chip.setAttribute('aria-pressed', String(attrIds.includes(a.id)));
+        });
+        return chip;
+      }) : h('span', { class: 'meta' }, 'Для этой категории особенностей нет'));
+    }
+    category.addEventListener('change', () => { drawAttrs().catch((e) => toast(e.message, true)); });
+
+    const active = h('input', { type: 'checkbox', checked: p ? p.is_active : true });
+    const err = h('div', { class: 'error', role: 'alert' });
+    const save = h('button', { class: 'btn', type: 'button' }, p ? 'Сохранить' : 'Создать объявление');
+
+    function parseCoords() {
+      const raw = coords.value.trim();
+      if (!raw) return { latitude: null, longitude: null };
+      const m = raw.replace(/\s+/g, ' ').match(/^(-?\d+(?:[.,]\d+)?)[ ,;]+(-?\d+(?:[.,]\d+)?)$/);
+      if (!m) return null;
+      const lat = Number(m[1].replace(',', '.')), lng = Number(m[2].replace(',', '.'));
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+      return { latitude: lat, longitude: lng };
+    }
+
+    save.addEventListener('click', () => busy(save, async () => {
+      err.textContent = '';
+      if (!category.value) { err.textContent = 'Выберите категорию'; return; }
+      if (!city.value) { err.textContent = 'Выберите город'; return; }
+      if (!name.value.trim()) { err.textContent = 'Укажите название'; return; }
+      const c = parseCoords();
+      if (!c) { err.textContent = 'Координаты — два числа через запятую, как в 2ГИС: 51.128207, 71.430411'; return; }
+      const body = {
+        category_id: Number(category.value), city_id: Number(city.value), name: name.value.trim(),
+        description: description.value.trim(), phone: phone.value.trim(), address: address.value.trim(),
+        latitude: c.latitude, longitude: c.longitude,
+        price_from: priceFrom.value ? Number(priceFrom.value) : null, price_unit: priceUnit.value,
+        attr_ids: attrIds,
+      };
+      try {
+        if (p) {
+          await api('PATCH', '/providers/' + encodeURIComponent(p.guid), { ...body, is_active: active.checked });
+          toast('Объявление сохранено');
+          cache.providers = null;
+          route();
+        } else {
+          for (const k of ['description', 'phone', 'address']) if (!body[k]) body[k] = null;
+          const r = await api('POST', '/providers', body);
+          cache.providers = null;
+          toast('Объявление создано — добавьте фото и каталог');
+          location.hash = '#listings/' + encodeURIComponent(r.provider.guid);
+        }
+      } catch (e) { err.textContent = e.message; }
+    }));
+
+    const form = h('div', { class: 'panel' },
+      h('div', { class: 'grid2' },
+        f('l-cat', 'Категория', category), f('l-city', 'Город', city)),
+      f('l-name', 'Название', name),
+      f('l-desc', 'Описание', description),
+      h('div', { class: 'grid2' },
+        f('l-phone', 'Телефон для клиентов', phone),
+        f('l-addr', 'Адрес', address)),
+      f('l-coords', 'Координаты', coords, 'Скопируйте из 2ГИС: по ним клиент построит маршрут'),
+      h('div', { class: 'grid2' },
+        f('l-price', 'Цена от, ₸', priceFrom, 'Показывается, пока каталог пуст; иначе — самая низкая цена каталога'),
+        f('l-unit', 'Единица', priceUnit)),
+      h('div', { class: 'field' }, h('label', {}, 'Особенности'), attrsBox),
+      p ? h('label', { class: 'check' }, active, h('span', {}, 'Показывать в поиске')) : null,
+      h('div', { class: 'actions' }, err, save));
+
+    const parts = [
+      h('div', { class: 'head' },
+        h('div', {}, h('a', { class: 'link small', href: '#listings' }, '← Мои объявления'),
+          h('h2', {}, p ? p.name : 'Новое объявление')),
+        p ? h('div', { class: 'actions tight' },
+          h('a', { class: 'btn outline small', href: '#price/' + encodeURIComponent(p.guid) }, 'Каталог'),
+          h('a', { class: 'btn outline small', href: '#profile/' + encodeURIComponent(p.guid) }, 'Портфолио и соцсети')) : null),
+      form,
+    ];
+    if (p) parts.push(galleryPanel(p), verificationPanel(p), deletePanel(p));
+    else parts.push(h('div', { class: 'note' }, 'Фото, каталог, портфолио и соцсети можно добавить сразу после создания.'));
+    root.replaceChildren(...parts);
+    drawAttrs().catch((e) => toast(e.message, true));
+  }
+
+  function galleryPanel(p) {
+    let photos = p.photos.slice();
+    const box = h('div', { class: 'photos' });
+    const add = h('button', { class: 'btn outline small', type: 'button' });
+    const panel = h('div', { class: 'panel' },
+      h('h3', {}, 'Фото'),
+      h('p', { class: 'meta' }, `До ${PHOTO_LIMIT} фото. Первое — обложка в поиске; порядок меняется стрелками.`),
+      box, h('div', { class: 'actions start' }, add));
+
+    async function reorder(next) {
+      try {
+        photos = (await api('PATCH', `/providers/${encodeURIComponent(p.guid)}/photos/order`, { photo_ids: next.map((x) => x.id) })).items;
+        draw();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function draw() {
+      put(box, photos.map((ph, i) => {
+        const rm = h('button', { class: 'photo-del', type: 'button', title: 'Удалить фото', 'aria-label': 'Удалить фото' }, '✕');
+        rm.addEventListener('click', () => busy(rm, async () => {
+          if (!window.confirm('Удалить это фото?')) return;
+          try {
+            await api('DELETE', '/providers/photos/' + ph.id);
+            photos = photos.filter((x) => x.id !== ph.id);
+            draw();
+          } catch (e) { toast(e.message, true); }
+        }));
+        const left = i > 0 ? h('button', { class: 'photo-move l', type: 'button', 'aria-label': 'Левее', onclick: () => {
+          const next = photos.slice(); [next[i - 1], next[i]] = [next[i], next[i - 1]]; reorder(next);
+        } }, '←') : null;
+        const right = i < photos.length - 1 ? h('button', { class: 'photo-move r', type: 'button', 'aria-label': 'Правее', onclick: () => {
+          const next = photos.slice(); [next[i + 1], next[i]] = [next[i], next[i + 1]]; reorder(next);
+        } }, '→') : null;
+        return h('div', { class: 'photo' + (i === 0 ? ' cover' : '') },
+          h('a', { href: ph.file_path, target: '_blank', rel: 'noopener' }, h('img', { src: ph.thumb_path, alt: '' })), rm, left, right);
+      }));
+      const room = PHOTO_LIMIT - photos.length;
+      add.textContent = room > 0 ? `+ Добавить фото (ещё ${room})` : `Фото: максимум ${PHOTO_LIMIT}`;
+      add.disabled = room <= 0;
+    }
+
+    add.addEventListener('click', () => busy(add, async () => {
+      const room = PHOTO_LIMIT - photos.length;
+      const files = (await pickFiles(true)).slice(0, room);
+      if (!files.length) return;
+      const form = new FormData();
+      for (const file of files) form.append('files', file);
+      add.textContent = 'Загружаем…';
+      try {
+        const r = await apiUpload(`/providers/${encodeURIComponent(p.guid)}/photos`, form);
+        photos = photos.concat(r.items);
+      } catch (e) { toast(e.message, true); }
+      draw();
+    }));
+    draw();
+    return panel;
+  }
+
+  function verificationPanel(p) {
+    const v = p.verification || {};
+    const bin = h('input', { id: 'l-bin', inputmode: 'numeric', maxlength: 12, value: v.bin || '', placeholder: '12 цифр' });
+    bin.addEventListener('input', () => { bin.value = bin.value.replace(/\D/g, '').slice(0, 12); });
+    const status = h('p', { class: 'meta' });
+    const drawStatus = (s) => {
+      status.textContent = s.verified_at ? 'Проверено: значок «Проверенный» виден клиентам при тарифе Pro.'
+        : s.requested_at ? 'Номер на проверке. Обычно это занимает до одного рабочего дня.'
+        : 'Пришлите БИН компании или ИИН предпринимателя — администратор сверит его с реестром.';
+    };
+    drawStatus(v);
+    const err = h('div', { class: 'error', role: 'alert' });
+    const send = h('button', { class: 'btn outline small', type: 'button' }, 'Отправить на проверку');
+    send.addEventListener('click', () => busy(send, async () => {
+      err.textContent = '';
+      if (bin.value.length !== 12) { err.textContent = 'БИН или ИИН — 12 цифр'; return; }
+      try {
+        const r = await api('POST', `/providers/${encodeURIComponent(p.guid)}/verification`, { bin: bin.value });
+        drawStatus(r.verification);
+        toast('Отправили на проверку');
+      } catch (e) { err.textContent = e.message; }
+    }));
+    return h('div', { class: 'panel' }, h('h3', {}, 'Проверенный продавец'), status,
+      h('div', { class: 'field' }, h('label', { for: 'l-bin' }, 'БИН / ИИН'), bin),
+      h('div', { class: 'actions start' }, send, err));
+  }
+
+  function deletePanel(p) {
+    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить объявление');
+    del.addEventListener('click', () => busy(del, async () => {
+      if (!window.confirm(`Удалить «${p.name}» вместе с фото, каталогом и портфолио? Вернуть будет нельзя.`)) return;
+      try {
+        await api('DELETE', '/providers/' + encodeURIComponent(p.guid));
+        cache.providers = null;
+        toast('Объявление удалено');
+        location.hash = '#listings';
+      } catch (e) { toast(e.message, true); }
+    }));
+    return h('div', { class: 'actions start' }, del);
+  }
+
+  // ---------------------------------------------------------------------
+  // Аккаунт: имя, язык, заблокированные, поддержка, удаление
+  // ---------------------------------------------------------------------
+
+  const SUPPORT_EMAIL = 'supportstroyapp@gmail.com';
+
+  async function viewAccount(root) {
+    const blocks = await api('GET', '/peer-blocks');
+    if (current !== 'account') return;
+
+    const name = h('input', { id: 'a-name', maxlength: 200, value: me.full_name || '' });
+    const lang = h('select', { id: 'a-lang' },
+      h('option', { value: 'ru', selected: me.language !== 'kz' }, 'Русский'),
+      h('option', { value: 'kz', selected: me.language === 'kz' }, 'Қазақша'));
+    const err = h('div', { class: 'error', role: 'alert' });
+    const save = h('button', { class: 'btn', type: 'button' }, 'Сохранить');
+    save.addEventListener('click', () => busy(save, async () => {
+      err.textContent = '';
+      if (!name.value.trim()) { err.textContent = 'Укажите имя'; return; }
+      try {
+        const r = await api('PATCH', '/profile', { full_name: name.value.trim(), language: lang.value });
+        me = r.user;
+        $('who-name').textContent = me.full_name || '';
+        toast('Сохранено');
+      } catch (e) { err.textContent = e.message; }
+    }));
+
+    const blockList = blocks.items.length ? h('div', { class: 'list' }, blocks.items.map((b) => {
+      const un = h('button', { class: 'btn outline small', type: 'button' }, 'Разблокировать');
+      const row = h('div', { class: 'list-row' },
+        h('div', {}, h('div', {}, b.name || 'Пользователь'), b.subject_name ? h('div', { class: 'meta' }, b.subject_name) : null),
+        un);
+      un.addEventListener('click', () => busy(un, async () => {
+        try { await api('DELETE', '/peer-blocks/' + encodeURIComponent(b.guid)); row.remove(); toast('Разблокирован'); }
+        catch (e) { toast(e.message, true); }
+      }));
+      return row;
+    })) : h('p', { class: 'meta' }, 'Вы никого не блокировали.');
+
+    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить аккаунт');
+    del.addEventListener('click', () => busy(del, async () => {
+      if (!window.confirm('Удалить аккаунт? Объявления с фото, заявки, переписка и отзывы удалятся навсегда.')) return;
+      if (!window.confirm('Точно удалить? Восстановить аккаунт будет нельзя.')) return;
+      try { await api('DELETE', '/profile'); logout(); } catch (e) { toast(e.message, true); }
+    }));
+
+    root.replaceChildren(
+      h('div', { class: 'head' }, h('h2', {}, 'Аккаунт')),
+      h('div', { class: 'panel' },
+        h('p', { class: 'meta' }, 'Номер для входа: ' + showPhone(me.phone)),
+        h('div', { class: 'grid2' },
+          h('div', { class: 'field' }, h('label', { for: 'a-name' }, 'Имя'), name),
+          h('div', { class: 'field' }, h('label', { for: 'a-lang' }, 'Язык приложения и уведомлений'), lang)),
+        h('div', { class: 'actions' }, err, save)),
+      h('div', { class: 'panel' }, h('h3', {}, 'Заблокированные'),
+        h('p', { class: 'meta' }, 'Заблокированные не могут вам писать, а вы — им.'), blockList),
+      h('div', { class: 'panel' }, h('h3', {}, 'Поддержка и документы'),
+        h('p', {}, 'Вопросы и предложения: ', h('a', { href: 'mailto:' + SUPPORT_EMAIL }, SUPPORT_EMAIL)),
+        h('p', {}, h('a', { href: '/terms', target: '_blank', rel: 'noopener' }, 'Условия использования'), ' · ',
+          h('a', { href: '/privacy', target: '_blank', rel: 'noopener' }, 'Политика конфиденциальности'))),
+      h('div', { class: 'actions start' }, del));
   }
 
   // ---------------------------------------------------------------------

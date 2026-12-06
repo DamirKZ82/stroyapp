@@ -664,6 +664,15 @@ async def delete_provider(guid: str, user=Depends(auth_user)):
     """Жёсткий DELETE. Каскад по FK; файлы фото удаляем с диска вручную."""
     provider = await require_provider_owner(guid, user)
 
+    # Заявки и отзывы ссылаются на объявление: их история нужна и клиентам.
+    # Раньше удаление такого объявления падало с ошибкой сервера.
+    has_bookings = await query_db(f"""
+        SELECT 1 AS x FROM bookings WHERE provider_id = {fit_to_sql(provider['id'])} LIMIT 1
+    """)
+    if has_bookings:
+        raise WarnException(400, 'По объявлению уже есть заявки, поэтому удалить его нельзя. '
+                                 'Снимите его с публикации — клиенты перестанут его видеть')
+
     photos = await query_db(f"""
         SELECT file_path, thumb_path FROM provider_photos
         WHERE provider_id = {fit_to_sql(provider['id'])}

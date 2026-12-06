@@ -15,7 +15,7 @@
       "bundleIdentifier": "kz.stroyapp.app",
       "icon": "./assets/icon-ios.png",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Чтобы показать магазины и бригады в вашем городе",
+        "NSLocationWhenInUseUsageDescription": "Чтобы показать магазины и услуги в вашем городе",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -58,7 +58,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Чтобы показать магазины и бригады в вашем городе",
+          "locationWhenInUsePermission": "Чтобы показать магазины и услуги в вашем городе",
           "locationAlwaysAndWhenInUsePermission": false,
           "locationAlwaysPermission": false,
           "motionUsagePermission": "Приложение не использует данные о движении. Доступ к ним может запросить только встроенный модуль геолокации."

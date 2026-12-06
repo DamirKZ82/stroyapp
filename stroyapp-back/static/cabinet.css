@@ -306,3 +306,16 @@ a.card.listing:hover { outline: 2px solid var(--primary-soft); }
 .price-table td.pub { width: 48px; text-align: center; }
 .price-table td.pub input { width: 20px; height: 20px; min-height: 0; }
 .price-table tr.hidden-row td.photo, .price-table tr.hidden-row td.pub { opacity: 1; }
+
+/* Каталог: категория и наличие по магазинам. */
+.price-table td.name { min-width: 200px; }
+.price-table td.cat { min-width: 160px; }
+.price-table td.unit { min-width: 100px; }
+.price-table td.price { min-width: 100px; }
+.price-table td.cat select { width: 100%; }
+.price-table td.where { min-width: 160px; }
+.store-checks { display: grid; gap: 2px; }
+.check.small { font-size: 13px; gap: 6px; }
+@media (max-width: 860px) {
+  .price-table td.cat, .price-table td.where { grid-column: 1 / -1; }
+}

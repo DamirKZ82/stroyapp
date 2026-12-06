@@ -96,6 +96,8 @@ export interface PriceItem {
   description?: string | null;
   photo_path?: string | null;
   thumb_path?: string | null;
+  /** «Опубликовать»: false — позиция хранится, но клиентам не видна. */
+  is_published?: boolean;
   sort_order?: number;
 }
 

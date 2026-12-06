@@ -303,3 +303,6 @@ a.card.listing:hover { outline: 2px solid var(--primary-soft); }
 .list { display: grid; }
 .list-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
 .list-row:first-child { border-top: 0; }
+.price-table td.pub { width: 48px; text-align: center; }
+.price-table td.pub input { width: 20px; height: 20px; min-height: 0; }
+.price-table tr.hidden-row td.photo, .price-table tr.hidden-row td.pub { opacity: 1; }

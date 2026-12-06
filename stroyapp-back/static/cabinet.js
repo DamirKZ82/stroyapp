@@ -401,9 +401,9 @@
 
   function noListings() {
     return h('div', { class: 'empty' },
-      h('b', {}, 'У вас пока нет объявлений'),
-      h('p', {}, 'Создайте магазин материалов или карточку услуг — здесь или в приложении. Потом появятся заявки, переписка и каталог.'),
-      h('a', { class: 'btn', href: '#listings/new' }, '+ Новое объявление'));
+      h('b', {}, 'Сначала заполните профиль продавца'),
+      h('p', {}, 'Укажите, кто вы: магазин материалов или услуги, город и контакты. Потом заведите каталог товаров и услуг.'),
+      h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или бригада'));
   }
 
   // ---------------------------------------------------------------------
@@ -726,10 +726,10 @@
 
     const tbody = h('tbody');
     const table = h('table', { class: 'price-table' },
-      h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Фото'), h('th', {}, 'Название и описание'), h('th', {}, 'Единица'), h('th', {}, 'Цена, ₸'), h('th', {}))),
+      h('thead', {}, h('tr', {}, h('th', {}), h('th', { title: 'Опубликовать' }, 'Опубл.'), h('th', {}, 'Фото'), h('th', {}, 'Название и описание'), h('th', {}, 'Единица'), h('th', {}, 'Цена, ₸'), h('th', {}))),
       tbody);
     const counter = h('span', { class: 'meta' });
-    const saveBtn = h('button', { class: 'btn', type: 'button' }, 'Сохранить прайс');
+    const saveBtn = h('button', { class: 'btn', type: 'button' }, 'Сохранить каталог');
     const saveErr = h('div', { class: 'error', role: 'alert' });
 
     // Описание и фото — тоже часть позиции: без них сохранение прайса из
@@ -742,18 +742,26 @@
         description: (r.description || '').trim() || null,
         photo_path: r.photo_path || null,
         thumb_path: r.thumb_path || null,
+        is_published: r.is_published !== false,
       };
     }
 
     function updateCounter() {
       const n = rows.length;
+      const pub = rows.filter((r) => r.is_published !== false).length;
       const dirty = leaveGuard();
-      counter.textContent = `${n} ${plural(n, 'позиция', 'позиции', 'позиций')}` +
-        (n > limit ? ` · видно в поиске первые ${limit}` : '') + (dirty ? ' · есть несохранённые изменения' : '');
+      counter.textContent = `${n} ${plural(n, 'позиция', 'позиции', 'позиций')} · опубликовано ${pub}` +
+        (pub > limit ? ` · клиенты видят первые ${limit}` : '') + (dirty ? ' · есть несохранённые изменения' : '');
     }
 
     function draw() {
+      // Лимит тарифа считает только опубликованные позиции.
+      let rank = 0;
       tbody.replaceChildren(...rows.map((r, i) => {
+        const published = r.is_published !== false;
+        const myRank = published ? rank++ : null;
+        const pubBox = h('input', { type: 'checkbox', checked: published, 'aria-label': `Позиция ${i + 1}: опубликовать`, title: 'Опубликовать' });
+        pubBox.addEventListener('change', () => { r.is_published = pubBox.checked; draw(); });
         const name = h('input', { value: r.name, maxlength: ITEM_NAME_MAX, 'aria-label': `Позиция ${i + 1}: название`, placeholder: 'Например: Газоблок 600×300×200' });
         name.addEventListener('input', () => { r.name = name.value; updateCounter(); });
         const desc = h('textarea', { class: 'item-desc', rows: 1, maxlength: 1000, value: r.description || '', 'aria-label': `Позиция ${i + 1}: описание`, placeholder: 'Описание (необязательно): размер, марка, что входит' });
@@ -799,15 +807,15 @@
           onclick: () => { [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]]; draw(); } }, '↓');
         const del = h('button', { class: 'icon-btn del', type: 'button', title: 'Удалить', 'aria-label': 'Удалить позицию',
           onclick: () => { rows.splice(i, 1); draw(); } }, '✕');
-        return h('tr', { class: (i >= limit ? 'hidden-row' : '') + (i === limit ? ' limit-line' : '') },
-          h('td', { class: 'n' }, i + 1), photoCell, h('td', { class: 'name' }, h('div', { class: 'name-stack' }, name, desc)), h('td', { class: 'unit' }, unit),
+        return h('tr', { class: (!published || myRank >= limit ? 'hidden-row' : '') + (myRank === limit ? ' limit-line' : '') },
+          h('td', { class: 'n' }, i + 1), h('td', { class: 'pub' }, pubBox), photoCell, h('td', { class: 'name' }, h('div', { class: 'name-stack' }, name, desc)), h('td', { class: 'unit' }, unit),
           h('td', { class: 'price' }, price), h('td', { class: 'ops' }, up, down, del));
       }));
       updateCounter();
     }
 
     const addBtn = h('button', { class: 'btn outline', type: 'button', onclick: () => {
-      rows.push({ name: '', unit: rows.length ? rows[rows.length - 1].unit : 'piece', price: null });
+      rows.push({ name: '', unit: rows.length ? rows[rows.length - 1].unit : 'piece', price: null, is_published: true });
       draw();
       tbody.lastElementChild.querySelector('input').focus();
     } }, '+ Добавить позицию');
@@ -842,21 +850,21 @@
         const now = JSON.stringify(rows.map(clean));
         leaveGuard = () => JSON.stringify(rows.map(clean)) !== now;
         draw();
-        toast('Прайс сохранён — клиенты уже видят новые цены');
+        toast('Каталог сохранён — клиенты уже видят изменения');
       } catch (err) { saveErr.textContent = err.message; }
     }));
 
     root.replaceChildren(
-      h('div', { class: 'head' }, h('h2', {}, 'Каталог и прайс'), picker),
+      h('div', { class: 'head' }, h('h2', {}, 'Мой каталог'), picker),
       h('div', { class: 'panel' },
         h('div', { class: 'head' },
           h('div', {}, h('h3', {}, chosen.name),
             h('div', { class: 'meta' }, [chosen.category && chosen.category.name_ru, chosen.verified ? 'Проверенный продавец' : null].filter(Boolean).join(' · '))),
           h('label', { class: 'check' }, active, h('span', {}, 'Показывать в поиске'))),
-        !isPro && rows.length > limit ? h('div', { class: 'note warn' },
+        !isPro && rows.filter((r) => r.is_published !== false).length > limit ? h('div', { class: 'note warn' },
           `На бесплатном тарифе в поиске видны первые ${limit} позиций прайса. Остальные сохраняются и появятся с тарифом Pro. `,
           h('a', { href: '#plan' }, 'Подключить Pro')) : null,
-        h('div', { class: 'note' }, 'Порядок здесь — порядок в карточке объявления. Пустая цена показывается как «договорная». Фото и описание позиции клиент видит, открыв её в карточке.'),
+        h('div', { class: 'note' }, 'Заведите все свои товары и услуги. Клиенты видят только позиции с галочкой «Опубл.» — остальные хранятся у вас. Порядок здесь — порядок в карточке. Пустая цена показывается как «договорная».'),
         table,
         h('div', { class: 'actions start' }, addBtn,
           h('button', { class: 'btn ghost', type: 'button', onclick: () => { pasteBox.hidden = false; pasteArea.focus(); } }, 'Вставить списком из Excel')),
@@ -869,6 +877,7 @@
     return {
       name: it.name, unit: it.unit, price: it.price,
       description: it.description || '', photo_path: it.photo_path || null, thumb_path: it.thumb_path || null,
+      is_published: it.is_published !== false,
     };
   }
 
@@ -887,7 +896,7 @@
         const u = UNIT_ALIASES[c.toLowerCase()] || (UNIT_NAME[c] ? c : null);
         if (u) unit = u;
       }
-      out.push({ name, unit, price, description: '', photo_path: null, thumb_path: null });
+      out.push({ name, unit, price, description: '', photo_path: null, thumb_path: null, is_published: true });
     }
     return out;
   }
@@ -919,15 +928,15 @@
     if (arg) return viewListingForm(root, arg === 'new' ? null : arg);
     const provs = await providers(true);
     if (current !== 'listings') return;
-    const add = h('a', { class: 'btn', href: '#listings/new' }, '+ Новое объявление');
+    const add = h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или бригада');
     if (!provs.length) {
-      root.replaceChildren(h('div', { class: 'head' }, h('h2', {}, 'Мои объявления'), add),
-        h('div', { class: 'empty' }, h('b', {}, 'Объявлений пока нет'),
+      root.replaceChildren(h('div', { class: 'head' }, h('h2', {}, 'Профиль продавца'), add),
+        h('div', { class: 'empty' }, h('b', {}, 'Профиль ещё не заполнен'),
           h('p', {}, 'Создайте магазин материалов или карточку услуг — клиенты найдут вас в поиске.')));
       return;
     }
     root.replaceChildren(
-      h('div', { class: 'head' }, h('h2', {}, 'Мои объявления'), add),
+      h('div', { class: 'head' }, h('h2', {}, 'Профиль продавца'), add),
       h('div', { class: 'cards' }, provs.map((p) => h('a', { class: 'card listing', href: '#listings/' + encodeURIComponent(p.guid) },
         h('div', { class: 'listing-row' },
           p.main_thumb ? h('img', { class: 'listing-thumb', src: p.main_thumb, alt: '' }) : h('div', { class: 'listing-thumb' }),
@@ -989,7 +998,7 @@
 
     const active = h('input', { type: 'checkbox', checked: p ? p.is_active : true });
     const err = h('div', { class: 'error', role: 'alert' });
-    const save = h('button', { class: 'btn', type: 'button' }, p ? 'Сохранить' : 'Создать объявление');
+    const save = h('button', { class: 'btn', type: 'button' }, p ? 'Сохранить' : 'Создать');
 
     function parseCoords() {
       const raw = coords.value.trim();
@@ -1049,10 +1058,10 @@
 
     const parts = [
       h('div', { class: 'head' },
-        h('div', {}, h('a', { class: 'link small', href: '#listings' }, '← Мои объявления'),
-          h('h2', {}, p ? p.name : 'Новое объявление')),
+        h('div', {}, h('a', { class: 'link small', href: '#listings' }, '← Профиль продавца'),
+          h('h2', {}, p ? p.name : 'Новый магазин или бригада')),
         p ? h('div', { class: 'actions tight' },
-          h('a', { class: 'btn outline small', href: '#price/' + encodeURIComponent(p.guid) }, 'Каталог'),
+          h('a', { class: 'btn outline small', href: '#price/' + encodeURIComponent(p.guid) }, 'Мой каталог'),
           h('a', { class: 'btn outline small', href: '#profile/' + encodeURIComponent(p.guid) }, 'Портфолио и соцсети')) : null),
       form,
     ];
@@ -1148,7 +1157,7 @@
   }
 
   function deletePanel(p) {
-    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить объявление');
+    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить магазин или бригаду');
     del.addEventListener('click', () => busy(del, async () => {
       if (!window.confirm(`Удалить «${p.name}» вместе с фото, каталогом и портфолио? Вернуть будет нельзя.`)) return;
       try {

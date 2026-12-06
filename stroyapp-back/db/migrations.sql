@@ -676,3 +676,12 @@ CREATE TABLE IF NOT EXISTS provider_work_photos (
     created_at   CHAR(19) NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_provider_work_photos_work ON provider_work_photos(work_id, sort_order);
+
+-- Позиция каталога «Опубликовать»: продавец заводит все товары и услуги, а
+-- клиентам показывает только отмеченные. visible_rank — номер среди
+-- опубликованных (с нуля), его ставит PUT /providers/{guid}/items: лимит
+-- тарифа считает только то, что видно клиентам (libs/plans.py). У
+-- неопубликованной позиции он пустой.
+ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE provider_items ADD COLUMN IF NOT EXISTS visible_rank INT;
+UPDATE provider_items SET visible_rank = sort_order WHERE visible_rank IS NULL AND is_published;

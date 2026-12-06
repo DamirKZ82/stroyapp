@@ -101,6 +101,7 @@ interface ItemDraft {
   description: string;
   photo_path: string | null;
   thumb_path: string | null;
+  is_published: boolean;
 }
 
 /** Чью единицу выбирают в шторке: «цена от» или строки прайса. */
@@ -331,7 +332,7 @@ export default function ProviderFormScreen() {
       ...prev,
       {
         key: `n-${++itemSeq.current}`, name: '', unit, price: '',
-        description: '', photo_path: null, thumb_path: null,
+        description: '', photo_path: null, thumb_path: null, is_published: true,
       },
     ]);
     setItemsDirty(true);
@@ -450,6 +451,7 @@ export default function ProviderFormScreen() {
       description: it.description.trim() || null,
       photo_path: it.photo_path,
       thumb_path: it.thumb_path,
+      is_published: it.is_published,
     }));
     const body: ProviderBody = {
       category_id: categoryId,
@@ -858,6 +860,7 @@ export default function ProviderFormScreen() {
       <Text style={styles.sectionHint}>
         {kind === 'material' ? t('owner.items_hint_material') : t('owner.items_hint_service')}
       </Text>
+      <Text style={styles.sectionHint}>{t('owner.items_hint_all')}</Text>
       {items.map((item, index) => (
         <Card key={item.key}>
           <Field label={t('owner.item_name_label', { n: index + 1 })}>
@@ -942,6 +945,16 @@ export default function ProviderFormScreen() {
           ) : (
             <Text style={styles.sectionHint}>{t('owner.item_photo_after_save')}</Text>
           )}
+          <RowGroup>
+            <SwitchRow
+              first
+              label={t('owner.item_published')}
+              hint={t('owner.item_published_hint')}
+              value={item.is_published}
+              onValueChange={(value) => changeItem(item.key, { is_published: value })}
+              disabled={busy}
+            />
+          </RowGroup>
           <Button
             label={t('owner.item_remove')}
             variant="text"
@@ -953,7 +966,7 @@ export default function ProviderFormScreen() {
       ))}
       {/* Сверх лимита тарифа позиции хранятся, но клиенты их не видят:
           продавец должен узнать об этом здесь, а не от покупателей. */}
-      {plan && items.length > plan.items_limit ? (
+      {plan && items.filter((it) => it.is_published).length > plan.items_limit ? (
         <Card style={styles.planHint}>
           <Text style={styles.planHintText}>
             {t('owner.items_hidden_by_plan', { count: plan.items_limit })}
@@ -1255,6 +1268,7 @@ function toDraft(item: PriceItem, index: number): ItemDraft {
     description: item.description ?? '',
     photo_path: item.photo_path ?? null,
     thumb_path: item.thumb_path ?? null,
+    is_published: item.is_published ?? true,
   };
 }
 

@@ -289,6 +289,8 @@ class PriceItemBody(BaseModel):
     # позиции): фото загружается отдельно, прайс же сохраняется целиком.
     photo_path: Optional[str] = None
     thumb_path: Optional[str] = None
+    # «Опубликовать»: неопубликованная позиция хранится, но клиентам не видна.
+    is_published: bool = True
 
     @field_validator('description')
     @classmethod
@@ -422,7 +424,8 @@ async def _provider_attrs(provider_id: int) -> List[dict]:
 
 async def _provider_items(provider_id: int) -> List[dict]:
     return await query_db(f"""
-        SELECT guid, name, unit, price, description, photo_path, thumb_path, sort_order
+        SELECT guid, name, unit, price, description, photo_path, thumb_path,
+               is_published, sort_order
         FROM provider_items
         WHERE provider_id = {fit_to_sql(provider_id)}
         ORDER BY sort_order, id
@@ -495,12 +498,14 @@ async def my_providers(user=Depends(auth_user)):
     """)
     thumb_by_provider = {t['provider_id']: t['thumb_path'] for t in thumbs}
     counts = await query_db(f"""
-        SELECT provider_id, COUNT(*)::int AS n
+        SELECT provider_id, COUNT(*)::int AS n,
+               COUNT(*) FILTER (WHERE is_published)::int AS published
         FROM provider_items
         WHERE provider_id IN ({ids_sql})
         GROUP BY provider_id
     """)
     count_by_provider = {c['provider_id']: c['n'] for c in counts}
+    published_by_provider = {c['provider_id']: c['published'] for c in counts}
 
     items = []
     for p in providers:
@@ -514,6 +519,7 @@ async def my_providers(user=Depends(auth_user)):
         }
         item['main_thumb'] = thumb_by_provider.get(p['id'])
         item['items_count'] = count_by_provider.get(p['id'], 0)
+        item['published_count'] = published_by_provider.get(p['id'], 0)
         item['verified'] = p['verified_at'] is not None
         items.append(item)
     return {'items': items}
@@ -830,17 +836,24 @@ async def replace_items(guid: str, body: PriceItemsBody, user=Depends(auth_user)
     async with transaction() as tx:
         await tx.query(f"DELETE FROM provider_items WHERE provider_id = {fit_to_sql(provider['id'])}")
         if body.items:
-            values = ',\n'.join(
-                f"({fit_to_sql(new_guid())}, {fit_to_sql(provider['id'])}, {fit_to_sql(it.name)}, "
-                f"{fit_to_sql(it.unit)}, {fit_to_sql(it.price)}, {fit_to_sql(it.description)}, "
-                f"{fit_to_sql(it.photo_path)}, {fit_to_sql(it.thumb_path)}, {fit_to_sql(order)}, "
-                f"{fit_to_sql(now)}, {fit_to_sql(now)})"
-                for order, it in enumerate(body.items)
-            )
+            rows_sql = []
+            rank = 0
+            for order, it in enumerate(body.items):
+                visible_rank = rank if it.is_published else None
+                if it.is_published:
+                    rank += 1
+                rows_sql.append(
+                    f"({fit_to_sql(new_guid())}, {fit_to_sql(provider['id'])}, {fit_to_sql(it.name)}, "
+                    f"{fit_to_sql(it.unit)}, {fit_to_sql(it.price)}, {fit_to_sql(it.description)}, "
+                    f"{fit_to_sql(it.photo_path)}, {fit_to_sql(it.thumb_path)}, "
+                    f"{fit_to_sql(it.is_published)}, {fit_to_sql(visible_rank)}, {fit_to_sql(order)}, "
+                    f"{fit_to_sql(now)}, {fit_to_sql(now)})"
+                )
+            values = ',\n'.join(rows_sql)
             await tx.query(f"""
                 INSERT INTO provider_items
                     (guid, provider_id, name, unit, price, description, photo_path, thumb_path,
-                     sort_order, created_at, updated_at)
+                     is_published, visible_rank, sort_order, created_at, updated_at)
                 VALUES {values}
             """)
         await tx.query(f"""

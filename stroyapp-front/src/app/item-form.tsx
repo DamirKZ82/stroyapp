@@ -18,7 +18,7 @@ import { Thumb } from '@/components/Thumb';
 import { space, type ThemeColors } from '@/theme';
 import { useThemedStyles } from '@/theme/scheme';
 import { confirmDestructive, showThen } from '@/utils/alert';
-import { KIND_KEY, KINDS } from '@/utils/category';
+import { defaultUnit, KIND_KEY, KINDS } from '@/utils/category';
 import { dictName } from '@/utils/i18nDict';
 import { useLang } from '@/utils/lang';
 import { pushOnce, useOnTop } from '@/utils/nav';
@@ -26,8 +26,6 @@ import { intOrNull, onlyDigits } from '@/utils/number';
 import { pickPhotos } from '@/utils/pickPhotos';
 import { UNITS, unitName } from '@/utils/priceUnit';
 
-/** Единица по умолчанию: материалы чаще продают штуками, работы — за м². */
-const DEFAULT_UNIT: Record<ListingKind, PriceUnit> = { material: 'piece', service: 'm2' };
 // Пределы сервера (routers/r27_seller.py).
 const NAME_MAX = 300;
 const DESCRIPTION_MAX = 1000;
@@ -56,7 +54,7 @@ export default function ItemFormScreen() {
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
-  const [unit, setUnit] = useState<PriceUnit>(DEFAULT_UNIT.material);
+  const [unit, setUnit] = useState<PriceUnit>(defaultUnit('material'));
   const [description, setDescription] = useState('');
   const [photo, setPhoto] = useState<{ photo_path: string; thumb_path: string } | null>(null);
   const [published, setPublished] = useState(true);
@@ -124,7 +122,7 @@ export default function ItemFormScreen() {
     setKind(next);
     // Категория другого вида к новому не подходит.
     if (categories.find((c) => c.id === categoryId)?.kind !== next) setCategoryId(null);
-    if (!savedGuid && !name && !price) setUnit(DEFAULT_UNIT[next]);
+    if (!savedGuid) setUnit(defaultUnit(next));
   };
 
   const toggleStore = (guid: string) =>
@@ -268,6 +266,9 @@ export default function ItemFormScreen() {
             onPress={() => {
               setCategoryId(c.id);
               setCategoryError(null);
+              // Новой позиции — единицу, привычную для категории: аренда идёт
+              // посуточно, спецтехника — рейсами. У готовой не трогаем выбранное.
+              if (!savedGuid) setUnit(defaultUnit(c.kind, c.code));
             }}
           />
         ))}

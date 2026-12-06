@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS cities (
 );
 
 -- Категории двух видов: kind = 'material' (магазины стройматериалов)
--- и 'service' (бригады, мастера, доставка и спецтехника).
+-- и 'service' (услуги: бригады и мастера, дизайн, аренда инструмента и техники).
 CREATE TABLE IF NOT EXISTS categories (
     id           SERIAL PRIMARY KEY,
     code         VARCHAR(50) UNIQUE NOT NULL,

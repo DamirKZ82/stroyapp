@@ -825,6 +825,12 @@
         cat.addEventListener('change', () => {
           r.category_id = cat.value ? Number(cat.value) : null;
           r.kind = catKind(r.category_id) || r.kind;
+          // Новой строке — единицу, привычную для категории (аренда — день,
+          // техника — рейс). У сохранённой не трогаем выбранное.
+          if (!r.guid) {
+            const c = d.categories.find((x) => x.id === r.category_id);
+            if (c) { r.unit = CATEGORY_UNIT[c.code] || (c.kind === 'service' ? 'm2' : 'piece'); unit.value = r.unit; }
+          }
           drawWhere();
           updateCounter();
         });
@@ -972,6 +978,8 @@
 
   const PHOTO_LIMIT = 20;
   const KIND_NAME = { material: 'Товары', service: 'Услуги' };
+  // Как defaultUnit в приложении (src/utils/category.ts).
+  const CATEGORY_UNIT = { tool_rental: 'day', scaffold_rental: 'day', machinery: 'trip' };
   let dicts = null;
 
   async function loadDicts() {

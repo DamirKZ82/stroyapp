@@ -638,7 +638,7 @@ function ItemRow({ row, onPress }: { row: ItemSearchRow; onPress: () => void }) 
       <Thumb
         path={row.item.thumb_path ?? row.main_thumb}
         size={56}
-        icon={row.item.kind === 'service' ? 'account-hard-hat' : 'storefront-outline'}
+        icon={row.item.kind === 'service' ? 'toolbox-outline' : 'storefront-outline'}
       />
       <View style={styles.itemBody}>
         <Text style={styles.itemName} numberOfLines={2}>

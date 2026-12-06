@@ -642,7 +642,7 @@
       el('div', { class: 'cards' },
         card(t.complaints_new, 'Новые жалобы', `всего было ${t.complaints_total}`, { go: 'complaints', alert: t.complaints_new > 0 }),
         card(t.users_total, 'Пользователи', `+${t.users_week} за 7 дней · заблокировано ${t.users_blocked}`, { go: 'users' }),
-        card(t.providers_total, 'Объявления', `магазинов ${t.shops_total} · бригад ${t.crews_total} · в поиске ${t.providers_public} · скрыто ${t.providers_hidden} · позиций в прайсах ${fmtNum(t.items_total)}`, { go: 'providers' }),
+        card(t.providers_total, 'Объявления', `магазинов ${t.shops_total} · услуг ${t.crews_total} · в поиске ${t.providers_public} · скрыто ${t.providers_hidden} · позиций в прайсах ${fmtNum(t.items_total)}`, { go: 'providers' }),
         card(t.bookings_total, 'Заявки', `+${t.bookings_week} за 7 дней · ждут ответа ${t.bookings_pending} · подтверждено ${t.bookings_confirmed}` + (t.bookings_by_masters === undefined ? '' : ` · от мастеров ${t.bookings_by_masters} · связок «клиент — мастер» ${t.masters_active}`), { go: 'bookings' }),
         // Старый сервер этих полей не пришлёт — тогда карточек нет.
         t.sellers_pro === undefined ? null
@@ -921,13 +921,13 @@
   const ownerLink = (item, onChange) => entityLink(
     person(item.owner_phone, item.owner_name), '#users/' + item.owner_id, () => openUser(item.owner_id, onChange));
 
-  // ---- Объявления: магазины и бригады --------------------------------------------------------
+  // ---- Объявления: магазины и услуги --------------------------------------------------------
 
   function viewProviders(root) {
     const list = listView({
       filters: [
         { type: 'search', name: 'q', placeholder: 'Название, адрес или телефон владельца' },
-        { type: 'select', name: 'kind', label: 'Вид', options: [['all', 'Магазины и бригады'], ['material', 'Магазины'], ['service', 'Бригады']] },
+        { type: 'select', name: 'kind', label: 'Вид', options: [['all', 'Магазины и услуги'], ['material', 'Магазины'], ['service', 'Услуги']] },
         { type: 'select', name: 'category_id', label: 'Категория', options: [['all', 'Все категории'], ...dicts.categories.map((c) => [c.id, c.name_ru])] },
         { type: 'select', name: 'city_id', label: 'Город', options: cityOptions() },
         { type: 'select', name: 'status', label: 'Статус', options: STATUS_OPTIONS },

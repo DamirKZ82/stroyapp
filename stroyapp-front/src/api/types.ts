@@ -92,7 +92,34 @@ export interface PriceItem {
   name: string;
   unit: PriceUnit;
   price: number | null;
+  /** Каталог: описание и фото позиции. */
+  description?: string | null;
+  photo_path?: string | null;
+  thumb_path?: string | null;
   sort_order?: number;
+}
+
+/** Соцсети объявления — готовые ссылки (сервер собирает их из ника или номера). */
+export interface Socials {
+  instagram: string | null;
+  whatsapp: string | null;
+  telegram: string | null;
+  tiktok: string | null;
+  youtube: string | null;
+  website: string | null;
+}
+
+export type SocialKey = keyof Socials;
+
+/** Работа в портфолио. */
+export interface PortfolioWork {
+  guid: string;
+  title: string;
+  description: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+  photos: Photo[];
 }
 
 /** Позиция прайса, совпавшая с текстом поиска, — под карточкой в списке. */
@@ -170,6 +197,8 @@ export interface PublicProviderDetails {
   photos: Photo[];
   attrs: ProviderAttr[];
   items: PriceItem[];
+  works: PortfolioWork[];
+  socials: Socials;
   category: CategoryBrief;
   city: City;
   /** «Проверенный»: админ сверил БИН/ИИН и у владельца оплачен Pro. */
@@ -267,6 +296,20 @@ export interface ReviewsResponse {
   items: Review[];
   avg_rating: number;
   reviews_count: number;
+  /** Сколько отзывов на каждую оценку: ключи '1'…'5'. */
+  distribution?: Record<string, number>;
+}
+
+/** Отзыв на одно из своих объявлений — владельцу. */
+export interface IncomingReview extends Omit<Review, 'id'> {
+  provider: { guid: string; name: string };
+}
+
+export interface IncomingReviewsResponse {
+  items: IncomingReview[];
+  avg_rating: number;
+  reviews_count: number;
+  unanswered: number;
 }
 
 // ---------------------- Favorites ----------------------

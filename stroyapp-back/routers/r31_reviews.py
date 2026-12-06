@@ -4,6 +4,7 @@
     POST /reviews                    — создать отзыв (клиент, по принятой заявке, начиная с её даты)
     GET  /providers/{guid}/reviews   — публичный список отзывов объявления (имя клиента маскируется)
     POST /reviews/{guid}/reply       — ответ владельца (можно перезаписывать)
+    GET  /reviews/incoming           — отзывы на все мои объявления (владельцу), новые сверху
 
 По этапу 5 клиент НЕ может редактировать/удалять свой отзыв.
 """
@@ -164,10 +165,66 @@ async def _reviews_payload(subject_col: str, subject_id: int) -> dict:
         FROM reviews
         WHERE {subject_col} = {fit_to_sql(subject_id)}
     """)
+    # Сколько отзывов на каждую оценку — для полосок «5 ★ ▇▇▇ 12» на карточке.
+    dist = await query_db(f"""
+        SELECT rating, COUNT(*)::int AS n
+        FROM reviews
+        WHERE {subject_col} = {fit_to_sql(subject_id)}
+        GROUP BY rating
+    """)
+    distribution = {str(i): 0 for i in range(1, 6)}
+    for d in dist:
+        distribution[str(d['rating'])] = d['n']
     return {
         'items': items,
         'avg_rating': round(agg[0]['avg_rating'], 2),
         'reviews_count': agg[0]['reviews_count'],
+        'distribution': distribution,
+    }
+
+
+@router.get('/reviews/incoming')
+async def incoming_reviews(unanswered: bool = False, user=Depends(auth_user)):
+    """
+    Отзывы на объявления владельца — чтобы ответить, не открывая каждое.
+    unanswered=true — только те, на которые ответа ещё нет.
+    """
+    where = f"p.owner_id = {fit_to_sql(user['id'])}"
+    if unanswered:
+        where += " AND r.owner_reply IS NULL"
+    rows = await query_db(f"""
+        SELECT r.guid, r.rating, r.text, r.owner_reply, r.owner_reply_at, r.created_at,
+               u.full_name AS client_name,
+               p.guid AS provider_guid, p.name AS provider_name
+        FROM reviews r
+        JOIN providers p ON p.id = r.provider_id
+        LEFT JOIN users u ON u.id = r.client_id
+        WHERE {where}
+        ORDER BY r.id DESC
+        LIMIT 500
+    """)
+    agg = await query_db(f"""
+        SELECT COALESCE(AVG(r.rating), 0)::float AS avg_rating,
+               COUNT(*)::int AS reviews_count,
+               COUNT(*) FILTER (WHERE r.owner_reply IS NULL)::int AS unanswered
+        FROM reviews r
+        JOIN providers p ON p.id = r.provider_id
+        WHERE p.owner_id = {fit_to_sql(user['id'])}
+    """)
+    return {
+        'items': [{
+            'guid': r['guid'],
+            'rating': r['rating'],
+            'text': r['text'],
+            'owner_reply': r['owner_reply'],
+            'owner_reply_at': r['owner_reply_at'],
+            'created_at': r['created_at'],
+            'client_name': _mask_name(r['client_name']),
+            'provider': {'guid': r['provider_guid'], 'name': r['provider_name']},
+        } for r in rows],
+        'avg_rating': round(agg[0]['avg_rating'], 2),
+        'reviews_count': agg[0]['reviews_count'],
+        'unanswered': agg[0]['unanswered'],
     }
 
 

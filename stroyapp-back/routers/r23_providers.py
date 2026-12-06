@@ -15,12 +15,17 @@ provider_items: позиции с единицей измерения (libs/unit
     DELETE /providers/photos/{photo_id}   — удалить одно фото
     PATCH  /providers/{guid}/photos/order — переупорядочить фото
 
-    PUT    /providers/{guid}/items        — заменить прайс целиком
+    PUT    /providers/{guid}/items        — заменить прайс (каталог) целиком
+    POST   /providers/{guid}/items/photo  — загрузить фото позиции каталога (multipart: file)
     POST   /providers/{guid}/verification — прислать БИН/ИИН на проверку («Проверенный»)
+
+Прайс — он же каталог: у позиции есть описание и фото. Соцсети (socials)
+приходят в теле создания и изменения. Портфолио — routers/r26_portfolio.py.
 
 Прайс хранится до pro_items позиций при любом тарифе; сколько из них видно
 клиентам, решает тариф владельца (libs/plans.py).
 """
+import shutil
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, UploadFile
@@ -33,8 +38,11 @@ from handlers.h03_auth import auth_user
 from libs.common import fit_to_sql, new_guid
 from libs.date import get_timestamp_now
 from libs.ownership import require_provider_owner
-from libs.photos import save_provider_photo, delete_photo_files
+from libs.photos import _uploads_root, save_provider_photo, delete_photo_files
 from libs.plans import start_trial
+from libs.showcase import (
+    SOCIAL_FIELDS, provider_photo_path_ok, provider_works, social_url, socials_of, socials_select,
+)
 from libs.text_filter import Clean
 from libs.units import UNIT_CODES
 from services.moderation import publish_sql, refuse_publish_if_hidden
@@ -54,6 +62,35 @@ ITEMS_LIMIT = config['plans']['pro_items']
 # Pydantic
 # -------------------------------------------------------------------------
 
+class SocialsBody(BaseModel):
+    """
+    Ник, адрес страницы или номер — сервер сам соберёт ссылку
+    (libs/showcase.py). Пустая строка стирает ссылку, поле, которого нет
+    в запросе, не меняется.
+    """
+    instagram: Optional[str] = None
+    whatsapp: Optional[str] = None
+    telegram: Optional[str] = None
+    tiktok: Optional[str] = None
+    youtube: Optional[str] = None
+    website: Optional[str] = None
+
+    @field_validator(*SOCIAL_FIELDS)
+    @classmethod
+    def to_url(cls, val, info):
+        return social_url(info.field_name, val)
+
+
+def _socials_sql(socials: Optional[SocialsBody]) -> List[str]:
+    """SET-части для присланных полей соцсетей."""
+    if socials is None:
+        return []
+    return [
+        f"{f} = {fit_to_sql(getattr(socials, f))}"
+        for f in SOCIAL_FIELDS if f in socials.model_fields_set
+    ]
+
+
 class ProviderCreateBody(BaseModel):
     category_id: int
     city_id: int
@@ -67,6 +104,7 @@ class ProviderCreateBody(BaseModel):
     price_from: Optional[int] = None
     price_unit: Optional[str] = None
     attr_ids: List[int] = []
+    socials: Optional[SocialsBody] = None
 
     @field_validator('address')
     @classmethod
@@ -162,6 +200,7 @@ class ProviderPatchBody(BaseModel):
     price_unit: Optional[str] = None
     attr_ids: Optional[List[int]] = None
     is_active: Optional[bool] = None
+    socials: Optional[SocialsBody] = None
 
     @field_validator('address')
     @classmethod
@@ -245,6 +284,21 @@ class PriceItemBody(BaseModel):
     name: Clean
     unit: str
     price: Optional[int] = None
+    description: Optional[Clean] = None
+    # Пути из ответа POST /providers/{guid}/items/photo (или прежние пути
+    # позиции): фото загружается отдельно, прайс же сохраняется целиком.
+    photo_path: Optional[str] = None
+    thumb_path: Optional[str] = None
+
+    @field_validator('description')
+    @classmethod
+    def description_ok(cls, val):
+        if val is None:
+            return None
+        val = val.strip()
+        if len(val) > 1000:
+            raise ValueError('Описание позиции не должно быть длиннее 1000 символов')
+        return val or None
 
     @field_validator('name')
     @classmethod
@@ -368,7 +422,7 @@ async def _provider_attrs(provider_id: int) -> List[dict]:
 
 async def _provider_items(provider_id: int) -> List[dict]:
     return await query_db(f"""
-        SELECT guid, name, unit, price, sort_order
+        SELECT guid, name, unit, price, description, photo_path, thumb_path, sort_order
         FROM provider_items
         WHERE provider_id = {fit_to_sql(provider_id)}
         ORDER BY sort_order, id
@@ -403,6 +457,7 @@ def _provider_public(row: dict) -> dict:
         'price_from': row['price_from'],
         'price_unit': row['price_unit'],
         'is_active': row['is_active'],
+        'socials': socials_of(row),
         'created_at': row['created_at'],
         'updated_at': row['updated_at'],
     }
@@ -418,7 +473,7 @@ async def my_providers(user=Depends(auth_user)):
         SELECT p.id, p.guid, p.category_id, p.city_id, p.name, p.description,
                p.phone, p.address, p.latitude, p.longitude, p.price_from, p.price_unit,
                p.is_active, p.created_at, p.updated_at,
-               p.verified_at,
+               p.verified_at, {socials_select('p')},
                cat.code AS category_code, cat.kind AS category_kind,
                cat.name_ru AS category_name_ru,
                cat.name_kz AS category_name_kz
@@ -499,9 +554,18 @@ async def create_provider(body: ProviderCreateBody, user=Depends(auth_user)):
         )
         RETURNING id, guid, category_id, city_id, name, description,
                   phone, address, latitude, longitude, price_from, price_unit,
-                  is_active, created_at, updated_at
+                  is_active, created_at, updated_at, {socials_select('providers')}
     """)
     provider = rows[0]
+    social_sets = _socials_sql(body.socials)
+    if social_sets:
+        provider = (await query_db(f"""
+            UPDATE providers SET {', '.join(social_sets)}
+            WHERE id = {fit_to_sql(provider['id'])}
+            RETURNING id, guid, category_id, city_id, name, description,
+                      phone, address, latitude, longitude, price_from, price_unit,
+                      is_active, created_at, updated_at, {socials_select('providers')}
+        """))[0]
     await _replace_attrs(provider['id'], body.attr_ids)
     # Первое объявление продавца запускает пробный период.
     await start_trial(user['id'])
@@ -510,6 +574,7 @@ async def create_provider(body: ProviderCreateBody, user=Depends(auth_user)):
     result['attrs'] = await _provider_attrs(provider['id'])
     result['photos'] = []
     result['items'] = []
+    result['works'] = []
     result['verification'] = {'bin': None, 'requested_at': None, 'verified_at': None}
     return {'provider': result}
 
@@ -521,6 +586,7 @@ async def get_provider(guid: str, user=Depends(auth_user)):
     result['photos'] = await _provider_photos(provider['id'])
     result['attrs'] = await _provider_attrs(provider['id'])
     result['items'] = await _provider_items(provider['id'])
+    result['works'] = await provider_works(provider['id'])
     result['verification'] = await _verification(provider['id'])
     return {'provider': result}
 
@@ -561,6 +627,7 @@ async def patch_provider(guid: str, body: ProviderPatchBody, user=Depends(auth_u
         updates.append(f"price_unit = {fit_to_sql(body.price_unit)}")
     if body.is_active is not None:
         updates.append(publish_sql(body.is_active))
+    updates.extend(_socials_sql(body.socials))
 
     if body.attr_ids is not None:
         await _validate_attrs(body.attr_ids, target_category)
@@ -580,13 +647,14 @@ async def patch_provider(guid: str, body: ProviderPatchBody, user=Depends(auth_u
     fresh = await query_db(f"""
         SELECT id, guid, category_id, city_id, name, description,
                phone, address, latitude, longitude, price_from, price_unit,
-               is_active, created_at, updated_at
+               is_active, created_at, updated_at, {socials_select('providers')}
         FROM providers WHERE id = {fit_to_sql(provider['id'])}
     """)
     result = _provider_public(fresh[0])
     result['photos'] = await _provider_photos(provider['id'])
     result['attrs'] = await _provider_attrs(provider['id'])
     result['items'] = await _provider_items(provider['id'])
+    result['works'] = await provider_works(provider['id'])
     result['verification'] = await _verification(provider['id'])
     return {'provider': result}
 
@@ -604,6 +672,8 @@ async def delete_provider(guid: str, user=Depends(auth_user)):
 
     for p in photos:
         delete_photo_files(p['file_path'], p['thumb_path'])
+    # Фото каталога и портфолио лежат в той же папке: убираем её целиком.
+    shutil.rmtree(_uploads_root() / 'providers' / str(provider['id']), ignore_errors=True)
     return {'deleted': True}
 
 
@@ -711,6 +781,23 @@ async def reorder_photos(guid: str, body: PhotoOrderBody, user=Depends(auth_user
 # Роуты — прайс
 # -------------------------------------------------------------------------
 
+@router.post('/{guid}/items/photo')
+async def upload_item_photo(guid: str, file: UploadFile = File(...), user=Depends(auth_user)):
+    """
+    Фото позиции каталога. Ответ — пути, которые приложение кладёт в позицию
+    и присылает с прайсом (PUT /providers/{guid}/items). Фото, которое так и
+    не попало в сохранённый прайс, удалится вместе с объявлением.
+    """
+    provider = await require_provider_owner(guid, user)
+    content = await file.read()
+    file_path, thumb_path = await save_provider_photo(
+        provider_id=provider['id'],
+        filename=file.filename or 'photo',
+        content=content,
+    )
+    return {'photo_path': file_path, 'thumb_path': thumb_path}
+
+
 @router.put('/{guid}/items')
 async def replace_items(guid: str, body: PriceItemsBody, user=Depends(auth_user)):
     """
@@ -718,25 +805,50 @@ async def replace_items(guid: str, body: PriceItemsBody, user=Depends(auth_user)
     присылает его весь. Порядок в списке — порядок показа.
     """
     provider = await require_provider_owner(guid, user)
+    for it in body.items:
+        if not (provider_photo_path_ok(provider['id'], it.photo_path)
+                and provider_photo_path_ok(provider['id'], it.thumb_path)):
+            raise WarnException(400, 'Фото позиции не найдено — загрузите его заново')
+        # Фото без превью (или наоборот) показать нечем: оба или ничего.
+        if (it.photo_path is None) != (it.thumb_path is None):
+            raise WarnException(400, 'Фото позиции не найдено — загрузите его заново')
+
+    old_photos = await query_db(f"""
+        SELECT photo_path, thumb_path FROM provider_items
+        WHERE provider_id = {fit_to_sql(provider['id'])} AND photo_path IS NOT NULL
+    """)
     now = get_timestamp_now()
     async with transaction() as tx:
         await tx.query(f"DELETE FROM provider_items WHERE provider_id = {fit_to_sql(provider['id'])}")
         if body.items:
             values = ',\n'.join(
                 f"({fit_to_sql(new_guid())}, {fit_to_sql(provider['id'])}, {fit_to_sql(it.name)}, "
-                f"{fit_to_sql(it.unit)}, {fit_to_sql(it.price)}, {fit_to_sql(order)}, "
+                f"{fit_to_sql(it.unit)}, {fit_to_sql(it.price)}, {fit_to_sql(it.description)}, "
+                f"{fit_to_sql(it.photo_path)}, {fit_to_sql(it.thumb_path)}, {fit_to_sql(order)}, "
                 f"{fit_to_sql(now)}, {fit_to_sql(now)})"
                 for order, it in enumerate(body.items)
             )
             await tx.query(f"""
                 INSERT INTO provider_items
-                    (guid, provider_id, name, unit, price, sort_order, created_at, updated_at)
+                    (guid, provider_id, name, unit, price, description, photo_path, thumb_path,
+                     sort_order, created_at, updated_at)
                 VALUES {values}
             """)
         await tx.query(f"""
             UPDATE providers SET updated_at = {fit_to_sql(now)}
             WHERE id = {fit_to_sql(provider['id'])}
         """)
+
+    # Фото, которые ушли из прайса, больше нигде не показываются. Путь из
+    # галереи объявления тоже проходит проверку папки — его не трогаем.
+    kept = {it.photo_path for it in body.items if it.photo_path}
+    gallery = await query_db(f"""
+        SELECT file_path FROM provider_photos WHERE provider_id = {fit_to_sql(provider['id'])}
+    """)
+    kept |= {g['file_path'] for g in gallery}
+    for p in old_photos:
+        if p['photo_path'] not in kept:
+            delete_photo_files(p['photo_path'], p['thumb_path'])
     return {'items': await _provider_items(provider['id'])}
 
 

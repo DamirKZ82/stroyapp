@@ -1,13 +1,16 @@
 import { MaterialCommunityIcons as Icon } from '@expo/vector-icons';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { ApiError, chatsApi, providersApi, reviewsApi } from '@/api';
-import type { PriceItem, PublicProviderDetails, Review, ReviewsResponse } from '@/api/types';
+import type {
+  PortfolioWork, PriceItem, PublicProviderDetails, Review, ReviewsResponse, SocialKey,
+} from '@/api/types';
 import { Button } from '@/components/Button';
-import { Card, Row, RowGroup, SectionLabel } from '@/components/Card';
+import { Card, RowGroup, SectionLabel } from '@/components/Card';
 import { Chip, ChipWrap } from '@/components/Chip';
 import { FavoriteHeart } from '@/components/FavoriteHeart';
 import { ErrorBanner, Loader } from '@/components/Feedback';
@@ -15,20 +18,34 @@ import { PhotoGallery } from '@/components/PhotoGallery';
 import { RatingInline } from '@/components/RatingInline';
 import { ReviewList } from '@/components/ReviewList';
 import { Screen } from '@/components/Screen';
+import { PhotoViewer } from '@/components/PhotoViewer';
+import { Sheet } from '@/components/Sheet';
+import { Thumb } from '@/components/Thumb';
 import { useFavoritesStore } from '@/store/favoritesStore';
 import { useRequireAuth } from '@/store/useRequireAuth';
-import { space, text, type ThemeColors } from '@/theme';
+import { FILL, radius, space, text, type ThemeColors } from '@/theme';
 import { useColors, useThemedStyles } from '@/theme/scheme';
 import { formatPrice } from '@/utils/format';
 import { dictName } from '@/utils/i18nDict';
 import { useLang } from '@/utils/lang';
-import { callPhone, openRouteIn2Gis } from '@/utils/links';
+import { callPhone, openPage, openRouteIn2Gis } from '@/utils/links';
+import { photoUrl } from '@/utils/photo';
 import { formatKzPhoneDisplay } from '@/utils/phone';
 import { pushOnce, useOnTop } from '@/utils/nav';
 import { unitLabel } from '@/utils/priceUnit';
 
 /** Столько позиций прайса видно сразу, остальные — по кнопке. */
 const ITEMS_PREVIEW = 15;
+
+/** Соцсети на карточке: порядок, значок и название (имена собственные не переводятся). */
+const SOCIALS: { key: SocialKey; icon: 'instagram' | 'whatsapp' | 'send' | 'music-note' | 'youtube' | 'web'; name: string | null }[] = [
+  { key: 'instagram', icon: 'instagram', name: 'Instagram' },
+  { key: 'whatsapp', icon: 'whatsapp', name: 'WhatsApp' },
+  { key: 'telegram', icon: 'send', name: 'Telegram' },
+  { key: 'tiktok', icon: 'music-note', name: 'TikTok' },
+  { key: 'youtube', icon: 'youtube', name: 'YouTube' },
+  { key: 'website', icon: 'web', name: null },
+];
 
 /**
  * Карточка магазина или бригады — то, что видит клиент: прайс, описание,
@@ -55,6 +72,9 @@ export default function ProviderScreen() {
   const [failure, setFailure] = useState<{ message: string | null } | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
   const [allItems, setAllItems] = useState(false);
+  // Позиция каталога, открытая подробно (фото во весь размер, описание).
+  const [itemDetails, setItemDetails] = useState<PriceItem | null>(null);
+  const [viewer, setViewer] = useState<{ uris: string[]; index: number } | null>(null);
 
   const isFav = useFavoritesStore((s) => (providerGuid ? s.guids.has(providerGuid) : false));
   const toggleProviderFav = useFavoritesStore((s) => s.toggleProvider);
@@ -214,6 +234,15 @@ export default function ProviderScreen() {
   // Длинный прайс целиком растянул бы карточку на десятки экранов: сначала
   // начало, остальное по кнопке.
   const shownItems = allItems ? provider.items : provider.items.slice(0, ITEMS_PREVIEW);
+  // Превью-колонку держим у всех строк, если фото есть хоть у одной: так
+  // названия стоят ровно одно под другим.
+  const hasItemPhotos = provider.items.some((it) => !!it.thumb_path);
+  const works = provider.works ?? [];
+  const socials = SOCIALS.filter((s) => !!provider.socials?.[s.key]);
+  const openWork = (work: PortfolioWork) => {
+    if (work.photos.length === 0) return;
+    setViewer({ uris: work.photos.map((p) => photoUrl(p.file_path) ?? ''), index: 0 });
+  };
   const { phone, latitude, longitude } = provider;
   // Проверка на истинность, а не на null: ноль тоже считаем «координат
   // нет» — точки 0,0 в Казахстане не бывает, а маршрут в океан не нужен.
@@ -318,17 +347,30 @@ export default function ProviderScreen() {
                     item.price != null
                       ? [formatPrice(item.price), unitLabel(t, item.unit)].filter(Boolean).join(' ')
                       : t('provider.price_negotiable');
+                  const detailed = !!(item.description || item.thumb_path);
                   return (
-                    <Row
+                    <Pressable
                       key={item.guid ?? `${index}`}
-                      first={index === 0}
-                      title={item.name}
-                      value={price}
-                      // Нажатие — заявка с этой позицией: так быстрее, чем
-                      // переписывать название руками.
-                      onPress={() => book(item)}
-                      accessibilityLabel={`${item.name}, ${price}`}
-                    />
+                      // Позиция с фото или описанием открывается подробно,
+                      // простая строка — сразу заявка с её названием.
+                      onPress={() => (detailed ? setItemDetails(item) : book(item))}
+                      accessibilityRole="button"
+                      accessibilityLabel={[item.name, item.description, price].filter(Boolean).join(', ')}
+                      style={({ pressed }) => [
+                        styles.itemRow,
+                        index > 0 && styles.itemDivided,
+                        pressed && styles.itemPressed,
+                      ]}
+                    >
+                      {hasItemPhotos ? <Thumb path={item.thumb_path} size={52} /> : null}
+                      <View style={styles.itemText}>
+                        <Text style={styles.itemName} numberOfLines={2}>{item.name}</Text>
+                        {item.description ? (
+                          <Text style={styles.itemDescription} numberOfLines={2}>{item.description}</Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.itemPrice} numberOfLines={1}>{price}</Text>
+                    </Pressable>
                   );
                 })}
               </RowGroup>
@@ -340,6 +382,53 @@ export default function ProviderScreen() {
                   onPress={() => setAllItems(true)}
                 />
               ) : null}
+            </View>
+          ) : null}
+
+          {works.length > 0 ? (
+            <View style={styles.section}>
+              <SectionLabel>{t('provider.portfolio_label')}</SectionLabel>
+              {/* Отступ ленты — у края экрана, а не у карточек: так видно,
+                  что её листают вбок. */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.worksScroll}
+                contentContainerStyle={styles.worksContent}
+              >
+                {works.map((work) => (
+                  <Pressable
+                    key={work.guid}
+                    onPress={() => openWork(work)}
+                    disabled={work.photos.length === 0}
+                    accessibilityRole="button"
+                    accessibilityLabel={[work.title, work.description].filter(Boolean).join(', ')}
+                    style={({ pressed }) => [styles.work, pressed && styles.workPressed]}
+                  >
+                    <View style={styles.workCover}>
+                      {work.photos[0] ? (
+                        <Image
+                          source={{ uri: photoUrl(work.photos[0].thumb_path) ?? undefined }}
+                          style={FILL}
+                          contentFit="cover"
+                          transition={150}
+                        />
+                      ) : (
+                        <Icon name="image-outline" size={28} color={colors.muted} />
+                      )}
+                      {work.photos.length > 1 ? (
+                        <View style={styles.workCount}>
+                          <Text style={styles.workCountText}>{work.photos.length}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={styles.workTitle} numberOfLines={2}>{work.title}</Text>
+                    {work.description ? (
+                      <Text style={styles.workDescription} numberOfLines={3}>{work.description}</Text>
+                    ) : null}
+                  </Pressable>
+                ))}
+              </ScrollView>
             </View>
           ) : null}
 
@@ -363,7 +452,7 @@ export default function ProviderScreen() {
             </View>
           ) : null}
 
-          {phone || coords ? (
+          {phone || coords || socials.length > 0 ? (
             <View style={styles.section}>
               <SectionLabel>{t('provider.contact_label')}</SectionLabel>
               {phone ? (
@@ -386,11 +475,54 @@ export default function ProviderScreen() {
                   onPress={() => openRouteIn2Gis(coords.latitude, coords.longitude)}
                 />
               ) : null}
+              {socials.length > 0 ? (
+                <View style={styles.socials}>
+                  {socials.map((social) => (
+                    <Button
+                      key={social.key}
+                      label={social.name ?? t('provider.social_website')}
+                      variant="outline"
+                      small
+                      icon={social.icon}
+                      accessibilityRole="link"
+                      onPress={() => void openPage(provider.socials[social.key] ?? '')}
+                      style={styles.social}
+                    />
+                  ))}
+                </View>
+              ) : null}
             </View>
           ) : null}
 
           <View style={styles.section}>
             <SectionLabel>{t('listing.reviews')}</SectionLabel>
+            {reviews && reviews.reviews_count > 0 && reviews.distribution ? (
+              <Card style={styles.dist}>
+                {[5, 4, 3, 2, 1].map((stars) => {
+                  const n = reviews.distribution?.[String(stars)] ?? 0;
+                  return (
+                    <View
+                      key={stars}
+                      style={styles.distRow}
+                      accessible
+                      accessibilityLabel={t('provider.rating_bar', { stars, count: n })}
+                    >
+                      <Text style={styles.distStars}>{stars}</Text>
+                      <Icon name="star" size={14} color={colors.primary} />
+                      <View style={styles.distTrack}>
+                        <View
+                          style={[
+                            styles.distFill,
+                            { width: `${Math.round((n / reviews.reviews_count) * 100)}%` },
+                          ]}
+                        />
+                      </View>
+                      <Text style={styles.distCount}>{n}</Text>
+                    </View>
+                  );
+                })}
+              </Card>
+            ) : null}
             <ReviewList
               reviews={reviews?.items ?? []}
               replyLabel={t('provider.owner_reply_label')}
@@ -410,6 +542,55 @@ export default function ProviderScreen() {
           />
         </View>
       </ScrollView>
+
+      <Sheet
+        visible={itemDetails !== null}
+        onClose={() => setItemDetails(null)}
+        title={itemDetails?.name}
+      >
+        {itemDetails ? (
+          <View style={styles.details}>
+            {itemDetails.photo_path ? (
+              <Pressable
+                onPress={() => setViewer({ uris: [photoUrl(itemDetails.photo_path) ?? ''], index: 0 })}
+                accessibilityRole="imagebutton"
+                accessibilityLabel={itemDetails.name}
+                style={styles.detailsPhoto}
+              >
+                <Image
+                  source={{ uri: photoUrl(itemDetails.photo_path) ?? undefined }}
+                  style={FILL}
+                  contentFit="cover"
+                  transition={150}
+                />
+              </Pressable>
+            ) : null}
+            <Text style={styles.detailsPrice}>
+              {itemDetails.price != null
+                ? [formatPrice(itemDetails.price), unitLabel(t, itemDetails.unit)].filter(Boolean).join(' ')
+                : t('provider.price_negotiable')}
+            </Text>
+            {itemDetails.description ? (
+              <Text style={styles.paragraph}>{itemDetails.description}</Text>
+            ) : null}
+            <Button
+              label={t('listing.book_button')}
+              onPress={() => {
+                const item = itemDetails;
+                setItemDetails(null);
+                book(item);
+              }}
+            />
+          </View>
+        ) : null}
+      </Sheet>
+
+      <PhotoViewer
+        visible={viewer !== null}
+        uris={viewer?.uris ?? []}
+        initialIndex={viewer?.index ?? 0}
+        onClose={() => setViewer(null)}
+      />
     </Screen>
   );
 }
@@ -436,4 +617,60 @@ const makeStyles = (colors: ThemeColors) =>
     chatButton: { flex: 2 },
     bookButton: { flex: 3 },
     report: { alignSelf: 'center' },
+    itemRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: space.gap,
+      minHeight: 56,
+      paddingHorizontal: space.card,
+      paddingVertical: 10,
+    },
+    itemDivided: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+    itemPressed: { backgroundColor: colors.background },
+    workPressed: { opacity: 0.6 },
+    itemText: { flex: 1, minWidth: 0, gap: 2 },
+    itemName: { fontSize: text.body, color: colors.text },
+    itemDescription: { fontSize: text.caption, color: colors.muted },
+    itemPrice: { flexShrink: 0, maxWidth: '45%', fontSize: text.body, fontWeight: '600', color: colors.text },
+    worksScroll: { marginHorizontal: -space.page },
+    worksContent: { paddingHorizontal: space.page, gap: space.gap },
+    work: { width: 180, gap: 6 },
+    workCover: {
+      width: 180,
+      height: 135,
+      borderRadius: radius.inner,
+      overflow: 'hidden',
+      backgroundColor: colors.card,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    workCount: {
+      position: 'absolute',
+      right: 6,
+      bottom: 6,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: radius.pill,
+      backgroundColor: '#000000AA',
+    },
+    workCountText: { fontSize: 12, fontWeight: '600', color: '#FFFFFF' },
+    workTitle: { fontSize: text.caption, fontWeight: '600', color: colors.text },
+    workDescription: { fontSize: 13, color: colors.muted },
+    socials: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    social: { flexGrow: 1 },
+    dist: { gap: 4 },
+    distRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    distStars: { width: 12, fontSize: text.caption, color: colors.text, textAlign: 'right' },
+    distTrack: {
+      flex: 1,
+      height: 8,
+      borderRadius: radius.pill,
+      backgroundColor: colors.border,
+      overflow: 'hidden',
+    },
+    distFill: { height: '100%', backgroundColor: colors.primary },
+    distCount: { minWidth: 24, fontSize: text.caption, color: colors.muted, textAlign: 'right' },
+    details: { gap: space.gap },
+    detailsPhoto: { width: '100%', aspectRatio: 4 / 3, borderRadius: radius.inner, overflow: 'hidden' },
+    detailsPrice: { fontSize: text.subtitle, fontWeight: '700', color: colors.primary },
   });

@@ -258,3 +258,31 @@ table.list th { color: var(--muted); font-weight: 600; font-size: 13px; border-t
 }
 .toast.err { background: var(--danger); color: #fff; }
 .spin { padding: 48px; text-align: center; color: var(--muted); }
+
+/* Каталог: фото и описание позиции */
+.price-table td.photo { width: 64px; }
+.price-table .name-stack { display: grid; gap: 4px; }
+.price-table .item-desc { min-height: 40px; font-size: 14px; }
+.thumb-btn {
+  width: 52px; height: 52px; border-radius: 8px; border: 1px dashed var(--outline); background: var(--bg);
+  color: var(--muted); font-size: 22px; cursor: pointer; padding: 0; overflow: hidden; display: block;
+}
+.thumb-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb-btn:disabled { opacity: .55; cursor: default; }
+
+/* Профиль: соцсети и портфолио */
+.grid2 { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.field { display: grid; gap: 4px; }
+.works { display: grid; gap: 12px; }
+.works .card, .new-work { background: var(--bg); }
+.photos { display: flex; flex-wrap: wrap; gap: 8px; }
+.photo { position: relative; width: 96px; height: 96px; border-radius: 10px; overflow: hidden; }
+.photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-del {
+  position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border-radius: 50%; border: 0;
+  background: rgba(0, 0, 0, .6); color: #fff; cursor: pointer; font-size: 14px;
+}
+.stars { color: var(--primary); letter-spacing: 2px; font-size: 18px; }
+@media (max-width: 720px) {
+  .price-table td.photo { grid-column: 1 / -1; }
+}

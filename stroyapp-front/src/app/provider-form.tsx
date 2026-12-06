@@ -14,6 +14,7 @@ import type {
   ProviderAttrType,
   ProviderVerification,
   SellerPlan,
+  SocialKey,
 } from '@/api/types';
 import { Button } from '@/components/Button';
 import { Card, RowGroup, SectionLabel, SwitchRow } from '@/components/Card';
@@ -24,6 +25,7 @@ import { Field, Input, SelectField } from '@/components/Field';
 import { PhotoStrip } from '@/components/PhotoStrip';
 import { PhotoViewer } from '@/components/PhotoViewer';
 import { Screen } from '@/components/Screen';
+import { Thumb } from '@/components/Thumb';
 import { Segment } from '@/components/Segment';
 import { Sheet } from '@/components/Sheet';
 import { space, text, type ThemeColors } from '@/theme';
@@ -52,6 +54,31 @@ const DESCRIPTION_MAX = 5000;
 const PHONE_MAX = 20;
 const ADDRESS_MAX = 500;
 const ITEM_NAME_MAX = 300;
+const ITEM_DESCRIPTION_MAX = 1000;
+const SOCIAL_MAX = 300;
+
+/** Порядок полей соцсетей в форме и на карточке. */
+const SOCIAL_KEYS: SocialKey[] = ['instagram', 'whatsapp', 'telegram', 'tiktok', 'youtube', 'website'];
+/** Названия соцсетей — имена собственные, не переводятся; сайт — из перевода. */
+const SOCIAL_NAMES: Record<SocialKey, string | null> = {
+  instagram: 'Instagram',
+  whatsapp: 'WhatsApp',
+  telegram: 'Telegram',
+  tiktok: 'TikTok',
+  youtube: 'YouTube',
+  website: null,
+};
+const SOCIAL_PLACEHOLDER_KEY = {
+  instagram: 'owner.social_instagram_placeholder',
+  whatsapp: 'owner.social_whatsapp_placeholder',
+  telegram: 'owner.social_telegram_placeholder',
+  tiktok: 'owner.social_tiktok_placeholder',
+  youtube: 'owner.social_youtube_placeholder',
+  website: 'owner.social_website_placeholder',
+} as const;
+const EMPTY_SOCIALS: Record<SocialKey, string> = {
+  instagram: '', whatsapp: '', telegram: '', tiktok: '', youtube: '', website: '',
+};
 /** Столько позиций в прайсе принимает сервер при любом тарифе (ITEMS_LIMIT). */
 const ITEMS_LIMIT = 500;
 /** БИН компании или ИИН предпринимателя — 12 цифр. */
@@ -71,6 +98,9 @@ interface ItemDraft {
   name: string;
   unit: PriceUnit;
   price: string;
+  description: string;
+  photo_path: string | null;
+  thumb_path: string | null;
 }
 
 /** Чью единицу выбирают в шторке: «цена от» или строки прайса. */
@@ -128,6 +158,9 @@ export default function ProviderFormScreen() {
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
   const [attrIds, setAttrIds] = useState<number[]>([]);
+  const [socials, setSocials] = useState<Record<SocialKey, string>>(EMPTY_SOCIALS);
+  // Строка прайса, для которой сейчас грузится фото.
+  const [itemPhotoBusy, setItemPhotoBusy] = useState<string | null>(null);
   const [isActive, setIsActive] = useState(true);
 
   const [pendingPhotos, setPendingPhotos] = useState<PendingPhoto[]>([]);
@@ -209,6 +242,7 @@ export default function ProviderFormScreen() {
         setLat(v.latitude != null ? String(v.latitude) : '');
         setLng(v.longitude != null ? String(v.longitude) : '');
         setAttrIds(v.attrs.map((a) => a.id));
+        setSocials(socialsDraft(v.socials));
         setIsActive(v.is_active);
         startCategoryId = v.category_id;
       } else {
@@ -293,7 +327,13 @@ export default function ProviderFormScreen() {
     }
     // Единица — как у прошлой строки: прайс обычно идёт одним родом товара.
     const unit = items[items.length - 1]?.unit ?? DEFAULT_UNIT[kind];
-    setItems((prev) => [...prev, { key: `n-${++itemSeq.current}`, name: '', unit, price: '' }]);
+    setItems((prev) => [
+      ...prev,
+      {
+        key: `n-${++itemSeq.current}`, name: '', unit, price: '',
+        description: '', photo_path: null, thumb_path: null,
+      },
+    ]);
     setItemsDirty(true);
   };
 
@@ -307,6 +347,24 @@ export default function ProviderFormScreen() {
     setItems((prev) => prev.filter((it) => it.key !== key));
     setItemsDirty(true);
     clearErrors('items');
+  };
+
+  // Фото позиции уходит на сервер сразу, а в прайс попадает путь к нему —
+  // вместе со всем прайсом по «Сохранить». Папка фото — у объявления, поэтому
+  // до первого сохранения добавить фото нельзя.
+  const pickItemPhoto = async (key: string) => {
+    if (!provider || itemPhotoBusy) return;
+    const picked = await pickPhotos(1);
+    if (!picked || picked.length === 0) return;
+    setItemPhotoBusy(key);
+    try {
+      const res = await providersApi.uploadItemPhoto(provider.guid, picked[0]);
+      changeItem(key, { photo_path: res.photo_path, thumb_path: res.thumb_path });
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : t('common.error_generic'));
+    } finally {
+      setItemPhotoBusy(null);
+    }
   };
 
   const pickUnit = (unit: PriceUnit) => {
@@ -389,6 +447,9 @@ export default function ProviderFormScreen() {
       name: it.name.trim(),
       unit: it.unit,
       price: intOrNull(it.price),
+      description: it.description.trim() || null,
+      photo_path: it.photo_path,
+      thumb_path: it.thumb_path,
     }));
     const body: ProviderBody = {
       category_id: categoryId,
@@ -402,6 +463,9 @@ export default function ProviderFormScreen() {
       price_from: intOrNull(priceFrom),
       price_unit: priceUnit,
       attr_ids: attrIds,
+      // Все поля целиком: пустое стирает ссылку. Сервер сам соберёт ссылку
+      // из ника или номера и вернёт её — она и встанет в поле.
+      socials: Object.fromEntries(SOCIAL_KEYS.map((k) => [k, socials[k].trim()])),
     };
 
     saveLock.current = true;
@@ -444,6 +508,7 @@ export default function ProviderFormScreen() {
     }
     setProvider(saved);
     setIsActive(saved.is_active);
+    setSocials(socialsDraft(saved.socials));
 
     // 2) Прайс. У новой карточки — если в нём что-то есть, у старой — если
     // его меняли: иначе каждое сохранение переписывало бы его заново.
@@ -834,6 +899,49 @@ export default function ProviderFormScreen() {
               </Field>
             </View>
           </View>
+          <Field label={t('owner.item_description_label')}>
+            <Input
+              value={item.description}
+              onChangeText={(value) => changeItem(item.key, { description: value })}
+              placeholder={t('owner.item_description_placeholder')}
+              accessibilityLabel={t('owner.item_description_label')}
+              maxLength={ITEM_DESCRIPTION_MAX}
+              multiline
+              style={styles.itemDescription}
+            />
+          </Field>
+          {provider ? (
+            <View style={styles.itemPhotoRow}>
+              {item.thumb_path ? <Thumb path={item.thumb_path} size={56} /> : null}
+              <Button
+                label={
+                  itemPhotoBusy === item.key
+                    ? t('owner.item_photo_uploading')
+                    : item.photo_path
+                      ? t('owner.item_photo_change')
+                      : t('owner.item_photo_add')
+                }
+                variant="text"
+                icon="camera-plus-outline"
+                small
+                busy={itemPhotoBusy === item.key}
+                disabled={busy || (itemPhotoBusy !== null && itemPhotoBusy !== item.key)}
+                onPress={() => void pickItemPhoto(item.key)}
+              />
+              {item.photo_path ? (
+                <Button
+                  label={t('owner.item_photo_remove')}
+                  variant="text"
+                  tone="danger"
+                  small
+                  disabled={busy}
+                  onPress={() => changeItem(item.key, { photo_path: null, thumb_path: null })}
+                />
+              ) : null}
+            </View>
+          ) : (
+            <Text style={styles.sectionHint}>{t('owner.item_photo_after_save')}</Text>
+          )}
           <Button
             label={t('owner.item_remove')}
             variant="text"
@@ -882,6 +990,42 @@ export default function ProviderFormScreen() {
           </ChipWrap>
         </>
       ) : null}
+
+      <SectionLabel>{t('owner.portfolio_label')}</SectionLabel>
+      <Text style={styles.sectionHint}>{t('owner.portfolio_hint')}</Text>
+      {provider ? (
+        <Button
+          label={t('owner.portfolio_open')}
+          variant="outline"
+          icon="image-multiple-outline"
+          disabled={busy}
+          onPress={() => pushOnce({ pathname: '/portfolio', params: { providerGuid: provider.guid } })}
+        />
+      ) : (
+        <Text style={styles.sectionHint}>{t('owner.portfolio_after_save')}</Text>
+      )}
+
+      <SectionLabel>{t('owner.socials_label')}</SectionLabel>
+      <Text style={styles.sectionHint}>{t('owner.socials_hint')}</Text>
+      <Card>
+        {SOCIAL_KEYS.map((key) => {
+          const label = SOCIAL_NAMES[key] ?? t('provider.social_website');
+          return (
+            <Field key={key} label={label}>
+              <Input
+                value={socials[key]}
+                onChangeText={(value) => setSocials((prev) => ({ ...prev, [key]: value }))}
+                placeholder={t(SOCIAL_PLACEHOLDER_KEY[key])}
+                accessibilityLabel={label}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType={key === 'whatsapp' ? 'phone-pad' : key === 'website' || key === 'youtube' ? 'url' : 'default'}
+                maxLength={SOCIAL_MAX}
+              />
+            </Field>
+          );
+        })}
+      </Card>
 
       <Card>
         <Field
@@ -1108,7 +1252,18 @@ function toDraft(item: PriceItem, index: number): ItemDraft {
     name: item.name,
     unit: item.unit,
     price: item.price != null ? String(item.price) : '',
+    description: item.description ?? '',
+    photo_path: item.photo_path ?? null,
+    thumb_path: item.thumb_path ?? null,
   };
+}
+
+/** Соцсети с сервера — в поля формы (ссылкой, как сервер их хранит). */
+function socialsDraft(value: OwnerProviderFull['socials'] | undefined): Record<SocialKey, string> {
+  const out = { ...EMPTY_SOCIALS };
+  if (!value) return out;
+  for (const key of SOCIAL_KEYS) out[key] = value[key] ?? '';
+  return out;
 }
 
 /**
@@ -1143,6 +1298,8 @@ const makeStyles = (colors: ThemeColors) =>
     planHint: { gap: 8, backgroundColor: `${colors.warning}1F` },
     planHintText: { fontSize: text.caption, lineHeight: 20, color: colors.text },
     half: { flex: 1, minWidth: 0 },
+    itemDescription: { minHeight: 64 },
+    itemPhotoRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
     // Удаление — в самом низу и с отступом от остального: мимо него не
     // промахиваются, целясь в фото.
     remove: { marginTop: space.gap },

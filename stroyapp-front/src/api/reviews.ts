@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import type { Review, ReviewsResponse } from './types';
+import type { IncomingReviewsResponse, Review, ReviewsResponse } from './types';
 
 export const reviewsApi = {
   async listProvider(providerGuid: string): Promise<ReviewsResponse> {
@@ -13,6 +13,14 @@ export const reviewsApi = {
     const { data } = await apiClient.post<{ review: Review }>(
       '/reviews',
       { booking_guid, rating, text },
+    );
+    return data;
+  },
+
+  /** Отзывы на все мои объявления; unanswered — только без ответа. */
+  async incoming(unanswered = false): Promise<IncomingReviewsResponse> {
+    const { data } = await apiClient.get<IncomingReviewsResponse>(
+      `/reviews/incoming${unanswered ? '?unanswered=true' : ''}`,
     );
     return data;
   },

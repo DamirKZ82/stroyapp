@@ -1,8 +1,10 @@
 import { apiClient } from './client';
 import type {
-  CategoryBrief, City, Photo, PriceItem, PriceUnit,
-  ProviderAttr, ProviderVerification, PublicProviderDetails,
+  CategoryBrief, City, Photo, PortfolioWork, PriceItem, PriceUnit,
+  ProviderAttr, ProviderVerification, PublicProviderDetails, Socials,
 } from './types';
+
+type UploadFile = { uri: string; name: string; type: string };
 
 /** Время на загрузку пачки фото: две минуты вместо общих двадцати секунд. */
 const UPLOAD_TIMEOUT_MS = 120000;
@@ -19,6 +21,8 @@ export interface ProviderBody {
   price_from?: number | null;
   price_unit?: PriceUnit | null;
   attr_ids?: number[];
+  /** Ник, адрес или номер; пустая строка стирает. Поля, которых нет, не меняются. */
+  socials?: Partial<Record<keyof Socials, string>>;
 }
 
 export type ProviderPatchBody = Partial<ProviderBody> & { is_active?: boolean };
@@ -42,12 +46,14 @@ export interface OwnerProviderFull {
   photos: Photo[];
   attrs: ProviderAttr[];
   items: PriceItem[];
+  works: PortfolioWork[];
+  socials: Socials;
   /** БИН/ИИН и проверка админом — для значка «Проверенный». */
   verification?: ProviderVerification;
 }
 
 export interface MyProvider
-  extends Omit<OwnerProviderFull, 'photos' | 'attrs' | 'items' | 'verification'> {
+  extends Omit<OwnerProviderFull, 'photos' | 'attrs' | 'items' | 'works' | 'verification'> {
   category: CategoryBrief;
   main_thumb: string | null;
   /** Позиций в прайсе. */
@@ -128,8 +134,75 @@ export const providersApi = {
   async saveItems(guid: string, items: PriceItem[]): Promise<{ items: PriceItem[] }> {
     const { data } = await apiClient.put<{ items: PriceItem[] }>(
       `/providers/${guid}/items`,
-      { items: items.map(({ name, unit, price }) => ({ name, unit, price })) },
+      {
+        items: items.map(({ name, unit, price, description, photo_path, thumb_path }) => ({
+          name, unit, price,
+          description: description || null,
+          photo_path: photo_path ?? null,
+          thumb_path: thumb_path ?? null,
+        })),
+      },
     );
+    return data;
+  },
+
+  /** Фото позиции каталога: пути кладут в позицию и сохраняют вместе с прайсом. */
+  async uploadItemPhoto(
+    providerGuid: string,
+    file: UploadFile,
+  ): Promise<{ photo_path: string; thumb_path: string }> {
+    const form = new FormData();
+    // @ts-expect-error React Native FormData file shape
+    form.append('file', { uri: file.uri, name: file.name, type: file.type });
+    const { data } = await apiClient.post<{ photo_path: string; thumb_path: string }>(
+      `/providers/${providerGuid}/items/photo`,
+      form,
+      { headers: { 'Content-Type': 'multipart/form-data' }, timeout: UPLOAD_TIMEOUT_MS },
+    );
+    return data;
+  },
+
+  // ---- Портфолио ----
+
+  async createWork(
+    providerGuid: string,
+    body: { title: string; description?: string | null },
+  ): Promise<{ work: PortfolioWork }> {
+    const { data } = await apiClient.post<{ work: PortfolioWork }>(
+      `/providers/${providerGuid}/works`, body,
+    );
+    return data;
+  },
+
+  async patchWork(
+    workGuid: string,
+    body: { title?: string; description?: string },
+  ): Promise<{ work: PortfolioWork }> {
+    const { data } = await apiClient.patch<{ work: PortfolioWork }>(`/portfolio/${workGuid}`, body);
+    return data;
+  },
+
+  async deleteWork(workGuid: string): Promise<{ deleted: true }> {
+    const { data } = await apiClient.delete<{ deleted: true }>(`/portfolio/${workGuid}`);
+    return data;
+  },
+
+  async uploadWorkPhotos(workGuid: string, files: UploadFile[]): Promise<{ work: PortfolioWork }> {
+    const form = new FormData();
+    for (const f of files) {
+      // @ts-expect-error React Native FormData file shape
+      form.append('files', { uri: f.uri, name: f.name, type: f.type });
+    }
+    const { data } = await apiClient.post<{ work: PortfolioWork }>(
+      `/portfolio/${workGuid}/photos`,
+      form,
+      { headers: { 'Content-Type': 'multipart/form-data' }, timeout: UPLOAD_TIMEOUT_MS },
+    );
+    return data;
+  },
+
+  async deleteWorkPhoto(photoId: number): Promise<{ work: PortfolioWork }> {
+    const { data } = await apiClient.delete<{ work: PortfolioWork }>(`/portfolio/photos/${photoId}`);
     return data;
   },
 

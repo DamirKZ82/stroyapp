@@ -18,7 +18,8 @@ export interface ProviderSearchParams {
 }
 
 export interface ItemSearchParams {
-  q: string;
+  /** Можно без текста, если задан вид или категория. */
+  q?: string;
   kind?: ListingKind;
   category_id?: number;
   city_id?: number;

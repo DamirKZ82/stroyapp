@@ -177,7 +177,7 @@
     roll: 'рулон', sheet: 'лист', liter: 'л', hour: 'час', day: 'день', trip: 'рейс', object: 'объект', work: 'работа',
   };
   const perUnit = (u) => (UNITS[u] ? 'за ' + UNITS[u] : '');
-  const KINDS = { material: 'Магазин', service: 'Услуги' };
+  const KINDS = { material: 'Товары', service: 'Услуги', both: 'Товары и услуги' };
   const ACTIONS = {
     user_block: 'Заблокировал пользователя',
     user_unblock: 'Разблокировал пользователя',
@@ -735,7 +735,7 @@
     open: () => openProvider(item.id, onChange),
     title: item.name,
     image: thumb(item.thumb),
-    lines: el('div', { class: 'meta', text: `${KINDS[item.kind] || ''} · ${item.category} · ${item.city}` }),
+    lines: el('div', { class: 'meta', text: `${[KINDS[item.kind], item.category, item.city].filter(Boolean).join(' · ')}` }),
     side: badge(LISTING_STATUS[item.status]),
   });
 
@@ -940,7 +940,7 @@
         title: p.name,
         image: thumb(p.thumb),
         lines: [
-          el('div', { class: 'meta', text: `${KINDS[p.kind] || ''} · ${p.category} · ${p.city} · ${person(p.owner_phone, p.owner_name)}` }),
+          el('div', { class: 'meta', text: `${[KINDS[p.kind], p.category, p.city, person(p.owner_phone, p.owner_name)].filter(Boolean).join(' · ')}` }),
           el('div', { class: 'meta', text: `${p.price_from ? 'от ' + fmtMoney(p.price_from) + ' ' + perUnit(p.price_unit) : 'цена не указана'} · позиций ${p.items} · фото ${p.photos} · добавлено ${fmtDay(p.created_at)}` }),
         ],
         side: badge(LISTING_STATUS[p.status]),
@@ -970,7 +970,7 @@
         photoGrid(p.photo_list, '/admin/api/provider-photos/', () => { load(true); changed(); }),
         facts([
           ['Статус', badge(LISTING_STATUS[p.status])],
-          ['Вид, категория, город', `${KINDS[p.kind] || ''}, ${p.category}, ${p.city}`],
+          ['Вид, категория, город', `${[KINDS[p.kind], p.category, p.city].filter(Boolean).join(', ')}`],
           ['Адрес', p.address],
           ['Владелец', ownerLink(p, () => { load(true); changed(); })],
           ['Телефон в объявлении', p.phone ? fmtPhone(p.phone) : null],

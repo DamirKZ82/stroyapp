@@ -365,7 +365,7 @@
   });
 
   const VIEWS = {
-    bookings: viewBookings, chats: viewChats, listings: viewListings, price: viewPrice,
+    bookings: viewBookings, chats: viewChats, listings: viewListings, price: viewPrice, stores: viewStores,
     profile: viewProfile, reviews: viewReviews, plan: viewPlan, account: viewAccount,
   };
 
@@ -402,8 +402,8 @@
   function noListings() {
     return h('div', { class: 'empty' },
       h('b', {}, 'Сначала заполните профиль продавца'),
-      h('p', {}, 'Укажите, кто вы: магазин материалов или услуги, город и контакты. Потом заведите каталог товаров и услуг.'),
-      h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или услуга'));
+      h('p', {}, 'Название, город и контакты. Потом добавите магазины и заведёте каталог товаров и услуг.'),
+      h('a', { class: 'btn', href: '#listings' }, 'Заполнить профиль'));
   }
 
   // ---------------------------------------------------------------------
@@ -686,13 +686,15 @@
   // Прайс
   // ---------------------------------------------------------------------
 
-  async function viewPrice(root, guid) {
-    const [provs, sub] = await Promise.all([providers(true), api('GET', '/subscription')]);
+  async function viewPrice(root) {
+    const [provs, sub, d] = await Promise.all([providers(true), api('GET', '/subscription'), loadDicts()]);
     if (current !== 'price') return;
     if (!provs.length) { root.replaceChildren(noListings()); return; }
-    const chosen = provs.find((p) => p.guid === guid) || provs[0];
+    const chosen = provs[0];
     const full = (await api('GET', '/providers/' + encodeURIComponent(chosen.guid))).provider;
     if (current !== 'price') return;
+    const stores = full.stores;
+    const catKind = (id) => (d.categories.find((c) => c.id === id) || {}).kind;
     const limit = sub.plan.items_limit;
     const isPro = sub.plan.tier === 'pro' || sub.plan.tier === 'trial' || sub.plan.tier === 'none';
 
@@ -701,14 +703,6 @@
     const saved = JSON.stringify(rows.map(clean));
     leaveGuard = () => JSON.stringify(rows.map(clean)) !== saved;
 
-    const picker = provs.length > 1 ? h('select', {
-      'aria-label': 'Объявление',
-      onchange: (e) => {
-        if (dirtyGuard()) { e.target.value = chosen.guid; return; }
-        leaveGuard = null;
-        location.hash = '#price/' + encodeURIComponent(e.target.value);
-      },
-    }, provs.map((p) => h('option', { value: p.guid, selected: p.guid === chosen.guid }, p.name))) : null;
 
     const active = h('input', { type: 'checkbox', checked: chosen.is_active });
     active.addEventListener('change', async () => {
@@ -717,7 +711,7 @@
       try {
         await api('PATCH', '/providers/' + encodeURIComponent(chosen.guid), { is_active: want });
         chosen.is_active = want;
-        toast(want ? 'Объявление снова в поиске' : 'Объявление снято с публикации');
+        toast(want ? 'Профиль снова виден клиентам' : 'Профиль скрыт от клиентов');
       } catch (err) {
         active.checked = !want;
         toast(err.message, true);
@@ -726,7 +720,7 @@
 
     const tbody = h('tbody');
     const table = h('table', { class: 'price-table' },
-      h('thead', {}, h('tr', {}, h('th', {}), h('th', { title: 'Опубликовать' }, 'Опубл.'), h('th', {}, 'Фото'), h('th', {}, 'Название и описание'), h('th', {}, 'Единица'), h('th', {}, 'Цена, ₸'), h('th', {}))),
+      h('thead', {}, h('tr', {}, h('th', {}), h('th', { title: 'Опубликовать' }, 'Опубл.'), h('th', {}, 'Фото'), h('th', {}, 'Название и описание'), h('th', {}, 'Категория'), h('th', {}, 'Где есть'), h('th', {}, 'Единица'), h('th', {}, 'Цена, ₸'), h('th', {}))),
       tbody);
     const counter = h('span', { class: 'meta' });
     const saveBtn = h('button', { class: 'btn', type: 'button' }, 'Сохранить каталог');
@@ -735,7 +729,13 @@
     // Описание и фото — тоже часть позиции: без них сохранение прайса из
     // кабинета стирало бы каталог, заполненный в приложении.
     function clean(r) {
+      const kind = catKind(r.category_id) || r.kind || 'material';
       return {
+        guid: r.guid || undefined,
+        kind,
+        category_id: r.category_id || null,
+        // Наличие в магазинах — только у товаров: услуга привязана к городам.
+        store_guids: kind === 'material' ? (r.store_guids || []).slice().sort() : [],
         name: (r.name || '').trim().replace(/\s+/g, ' '),
         unit: r.unit,
         price: r.price === '' || r.price === null || r.price === undefined ? null : Number(r.price),
@@ -792,6 +792,42 @@
           put(photoCell, pick, drop);
         };
         drawPhoto();
+        // Категория задаёт и вид: товар или услуга.
+        const cat = h('select', { 'aria-label': `Позиция ${i + 1}: категория` },
+          h('option', { value: '' }, '— категория —'),
+          ['material', 'service'].map((kind) => h('optgroup', { label: KIND_NAME[kind] },
+            d.categories.filter((c) => c.kind === kind).map((c) =>
+              h('option', { value: c.id, selected: r.category_id === c.id }, c.name_ru)))));
+        const whereCell = h('td', { class: 'where' });
+        const drawWhere = () => {
+          const kind = catKind(r.category_id) || r.kind || 'material';
+          if (kind === 'service') {
+            put(whereCell, h('span', { class: 'meta' }, 'Города услуг из профиля'));
+            return;
+          }
+          if (!stores.length) {
+            put(whereCell, h('a', { class: 'meta', href: '#stores' }, 'Добавьте магазины'));
+            return;
+          }
+          put(whereCell, h('div', { class: 'store-checks' }, stores.map((st) => {
+            const box = h('input', { type: 'checkbox', checked: (r.store_guids || []).includes(st.guid) });
+            box.addEventListener('change', () => {
+              const set = new Set(r.store_guids || []);
+              if (box.checked) set.add(st.guid); else set.delete(st.guid);
+              r.store_guids = [...set];
+              updateCounter();
+            });
+            return h('label', { class: 'check small', title: st.address }, box,
+              h('span', {}, [st.city.name_ru, st.name || st.address].join(' · ')));
+          })));
+        };
+        drawWhere();
+        cat.addEventListener('change', () => {
+          r.category_id = cat.value ? Number(cat.value) : null;
+          r.kind = catKind(r.category_id) || r.kind;
+          drawWhere();
+          updateCounter();
+        });
         const unit = h('select', { 'aria-label': `Позиция ${i + 1}: единица` },
           UNITS.map(([code, label]) => h('option', { value: code, selected: code === r.unit }, label)));
         unit.addEventListener('change', () => { r.unit = unit.value; updateCounter(); });
@@ -808,14 +844,20 @@
         const del = h('button', { class: 'icon-btn del', type: 'button', title: 'Удалить', 'aria-label': 'Удалить позицию',
           onclick: () => { rows.splice(i, 1); draw(); } }, '✕');
         return h('tr', { class: (!published || myRank >= limit ? 'hidden-row' : '') + (myRank === limit ? ' limit-line' : '') },
-          h('td', { class: 'n' }, i + 1), h('td', { class: 'pub' }, pubBox), photoCell, h('td', { class: 'name' }, h('div', { class: 'name-stack' }, name, desc)), h('td', { class: 'unit' }, unit),
+          h('td', { class: 'n' }, i + 1), h('td', { class: 'pub' }, pubBox), photoCell, h('td', { class: 'name' }, h('div', { class: 'name-stack' }, name, desc)), h('td', { class: 'cat' }, cat), whereCell, h('td', { class: 'unit' }, unit),
           h('td', { class: 'price' }, price), h('td', { class: 'ops' }, up, down, del));
       }));
       updateCounter();
     }
 
     const addBtn = h('button', { class: 'btn outline', type: 'button', onclick: () => {
-      rows.push({ name: '', unit: rows.length ? rows[rows.length - 1].unit : 'piece', price: null, is_published: true });
+      // Новая строка — как прошлая: прайс обычно идёт одним родом товара.
+      const last = rows[rows.length - 1];
+      rows.push({
+        name: '', unit: last ? last.unit : 'piece', price: null, is_published: true,
+        kind: last ? last.kind : 'material', category_id: last ? last.category_id : null,
+        store_guids: last ? (last.store_guids || []).slice() : stores.length === 1 ? [stores[0].guid] : [],
+      });
       draw();
       tbody.lastElementChild.querySelector('input').focus();
     } }, '+ Добавить позицию');
@@ -830,7 +872,12 @@
       h('div', { class: 'actions' },
         h('button', { class: 'btn ghost', type: 'button', onclick: () => { pasteBox.hidden = true; } }, 'Закрыть'),
         h('button', { class: 'btn', type: 'button', onclick: () => {
-          const added = parsePaste(pasteArea.value);
+          const last = rows[rows.length - 1];
+          const added = parsePaste(pasteArea.value).map((it) => ({
+            ...it,
+            kind: last ? last.kind : 'material', category_id: last ? last.category_id : null,
+            store_guids: last ? (last.store_guids || []).slice() : stores.map((st) => st.guid),
+          }));
           if (!added.length) { toast('Не нашли ни одной строки с названием', true); return; }
           rows.push(...added);
           pasteArea.value = '';
@@ -844,6 +891,8 @@
       const items = rows.map(clean);
       const empty = items.findIndex((it) => !it.name);
       if (empty >= 0) { saveErr.textContent = `У позиции ${empty + 1} нет названия — заполните или удалите её`; return; }
+      const noCat = items.findIndex((it) => !it.category_id);
+      if (noCat >= 0) { saveErr.textContent = `У позиции ${noCat + 1} не выбрана категория — по ней позицию ищут клиенты`; return; }
       try {
         const r = await api('PUT', `/providers/${encodeURIComponent(chosen.guid)}/items`, { items });
         rows = r.items.map(rowOf);
@@ -855,16 +904,23 @@
     }));
 
     root.replaceChildren(
-      h('div', { class: 'head' }, h('h2', {}, 'Мой каталог'), picker),
+      h('div', { class: 'head' }, h('h2', {}, 'Мой каталог'),
+        h('div', { class: 'actions tight' },
+          h('a', { class: 'btn outline small', href: '#stores' }, `Магазины: ${stores.length}`),
+          h('a', { class: 'btn outline small', href: '#listings' }, 'Профиль продавца'))),
       h('div', { class: 'panel' },
         h('div', { class: 'head' },
           h('div', {}, h('h3', {}, chosen.name),
-            h('div', { class: 'meta' }, [chosen.category && chosen.category.name_ru, chosen.verified ? 'Проверенный продавец' : null].filter(Boolean).join(' · '))),
-          h('label', { class: 'check' }, active, h('span', {}, 'Показывать в поиске'))),
+            h('div', { class: 'meta' }, [stores.length ? `магазинов: ${stores.length}` : null, full.service_cities.length ? 'услуги: ' + full.service_cities.map((c) => c.name_ru).join(', ') : null, chosen.verified ? 'Проверенный продавец' : null].filter(Boolean).join(' · '))),
+          h('label', { class: 'check' }, active, h('span', {}, 'Профиль виден клиентам'))),
         !isPro && rows.filter((r) => r.is_published !== false).length > limit ? h('div', { class: 'note warn' },
           `На бесплатном тарифе в поиске видны первые ${limit} позиций прайса. Остальные сохраняются и появятся с тарифом Pro. `,
           h('a', { href: '#plan' }, 'Подключить Pro')) : null,
-        h('div', { class: 'note' }, 'Заведите все свои товары и услуги. Клиенты видят только позиции с галочкой «Опубл.» — остальные хранятся у вас. Порядок здесь — порядок в карточке. Пустая цена показывается как «договорная».'),
+        h('div', { class: 'note' }, 'Заведите все свои товары и услуги. Клиенты видят только позиции с галочкой «Опубл.» — остальные хранятся у вас. Товар отметьте в магазинах, где он есть: по городу магазина его находят в поиске. Услугу находят по городам услуг из профиля. Цена одна во всех магазинах; пустая — «договорная».'),
+        rows.some((r) => (catKind(r.category_id) || r.kind) !== 'service') && !stores.length ? h('div', { class: 'note warn' },
+          'У вас нет ни одного магазина — товары не найдут в поиске по городу. ', h('a', { href: '#stores' }, 'Добавить магазин')) : null,
+        rows.some((r) => (catKind(r.category_id) || r.kind) === 'service') && !full.service_cities.length ? h('div', { class: 'note warn' },
+          'Не указаны города услуг — услуги не найдут в поиске. ', h('a', { href: '#listings' }, 'Указать в профиле')) : null,
         table,
         h('div', { class: 'actions start' }, addBtn,
           h('button', { class: 'btn ghost', type: 'button', onclick: () => { pasteBox.hidden = false; pasteArea.focus(); } }, 'Вставить списком из Excel')),
@@ -875,6 +931,8 @@
 
   function rowOf(it) {
     return {
+      guid: it.guid, kind: it.kind || 'material', category_id: it.category_id || null,
+      store_guids: (it.store_guids || []).slice(),
       name: it.name, unit: it.unit, price: it.price,
       description: it.description || '', photo_path: it.photo_path || null, thumb_path: it.thumb_path || null,
       is_published: it.is_published !== false,
@@ -913,7 +971,7 @@
   // ---------------------------------------------------------------------
 
   const PHOTO_LIMIT = 20;
-  const KIND_NAME = { material: 'Материалы', service: 'Услуги' };
+  const KIND_NAME = { material: 'Товары', service: 'Услуги' };
   let dicts = null;
 
   async function loadDicts() {
@@ -924,28 +982,12 @@
     return dicts;
   }
 
-  async function viewListings(root, arg) {
-    if (arg) return viewListingForm(root, arg === 'new' ? null : arg);
+  // Профиль у аккаунта один: раздел сразу открывает его форму (или форму
+  // создания, если профиля ещё нет).
+  async function viewListings(root) {
     const provs = await providers(true);
     if (current !== 'listings') return;
-    const add = h('a', { class: 'btn', href: '#listings/new' }, '+ Новый магазин или услуга');
-    if (!provs.length) {
-      root.replaceChildren(h('div', { class: 'head' }, h('h2', {}, 'Профиль продавца'), add),
-        h('div', { class: 'empty' }, h('b', {}, 'Профиль ещё не заполнен'),
-          h('p', {}, 'Создайте магазин материалов или карточку услуг — клиенты найдут вас в поиске.')));
-      return;
-    }
-    root.replaceChildren(
-      h('div', { class: 'head' }, h('h2', {}, 'Профиль продавца'), add),
-      h('div', { class: 'cards' }, provs.map((p) => h('a', { class: 'card listing', href: '#listings/' + encodeURIComponent(p.guid) },
-        h('div', { class: 'listing-row' },
-          p.main_thumb ? h('img', { class: 'listing-thumb', src: p.main_thumb, alt: '' }) : h('div', { class: 'listing-thumb' }),
-          h('div', {},
-            h('div', { class: 'name' }, p.name),
-            h('div', { class: 'meta' }, [p.category && p.category.name_ru, `${p.items_count} ${plural(p.items_count, 'позиция', 'позиции', 'позиций')}`].filter(Boolean).join(' · ')),
-            h('div', { class: 'meta' },
-              h('span', { class: 'badge ' + (p.is_active ? 'success' : 'muted') }, p.is_active ? 'В поиске' : 'Снято с публикации'),
-              p.verified ? h('span', { class: 'badge primary' }, 'Проверенный') : null)))))));
+    return viewListingForm(root, provs.length ? provs[0].guid : null);
   }
 
   async function viewListingForm(root, guid) {
@@ -958,117 +1000,188 @@
 
     const f = (id, label, input, hint) => h('div', { class: 'field' },
       h('label', { for: id }, label), input, hint ? h('div', { class: 'meta' }, hint) : null);
-    const category = h('select', { id: 'l-cat' },
-      h('option', { value: '' }, 'Выберите категорию'),
-      ['material', 'service'].map((kind) => h('optgroup', { label: KIND_NAME[kind] },
-        d.categories.filter((c) => c.kind === kind).map((c) =>
-          h('option', { value: c.id, selected: p && p.category_id === c.id }, c.name_ru)))));
     const city = h('select', { id: 'l-city' }, h('option', { value: '' }, 'Выберите город'),
       d.cities.map((c) => h('option', { value: c.id, selected: p && p.city_id === c.id }, c.name_ru)));
-    const name = h('input', { id: 'l-name', maxlength: 200, value: p ? p.name : '', placeholder: 'Например: Стройбаза «Кирпичный двор»' });
+    const name = h('input', { id: 'l-name', maxlength: 200, value: p ? p.name : '', placeholder: 'Например: Стройбаза «Кирпичный двор» или Мастер Ержан' });
     const description = h('textarea', { id: 'l-desc', rows: 5, maxlength: 5000, placeholder: 'Чем занимаетесь, ассортимент, условия доставки или работы' });
     description.value = p && p.description ? p.description : '';
     const phone = h('input', { id: 'l-phone', maxlength: 20, value: p && p.phone ? p.phone : '', placeholder: '+7 701 123 45 67', inputmode: 'tel' });
-    const address = h('input', { id: 'l-addr', maxlength: 500, value: p && p.address ? p.address : '', placeholder: 'Улица, дом' });
-    const coords = h('input', { id: 'l-coords', value: p && p.latitude != null ? `${p.latitude}, ${p.longitude}` : '',
-      placeholder: '51.128207, 71.430411', spellcheck: 'false' });
-    const priceFrom = h('input', { id: 'l-price', inputmode: 'numeric', value: p && p.price_from != null ? p.price_from : '', placeholder: 'Если каталог пуст' });
-    priceFrom.addEventListener('input', () => { priceFrom.value = priceFrom.value.replace(/\D/g, '').slice(0, 9); });
-    const priceUnit = h('select', { id: 'l-unit' }, UNITS.map(([code, label]) =>
-      h('option', { value: code, selected: (p ? p.price_unit : 'piece') === code }, label)));
 
-    // Признаки зависят от категории: перечитываем при её смене.
-    let attrIds = p ? p.attrs.map((a) => a.id) : [];
-    const attrsBox = h('div', { class: 'chips' });
-    async function drawAttrs() {
-      const cat = d.categories.find((c) => String(c.id) === category.value);
-      if (!cat) { put(attrsBox, h('span', { class: 'meta' }, 'Выберите категорию — появятся особенности')); return; }
-      const r = await api('GET', '/dicts/provider-attr-types?category=' + encodeURIComponent(cat.code));
-      attrIds = attrIds.filter((id) => r.items.some((a) => a.id === id));
-      put(attrsBox, r.items.length ? r.items.map((a) => {
-        const chip = h('button', { class: 'chip', type: 'button', 'aria-pressed': String(attrIds.includes(a.id)) }, a.name_ru);
-        chip.addEventListener('click', () => {
-          attrIds = attrIds.includes(a.id) ? attrIds.filter((x) => x !== a.id) : [...attrIds, a.id];
-          chip.setAttribute('aria-pressed', String(attrIds.includes(a.id)));
-        });
-        return chip;
-      }) : h('span', { class: 'meta' }, 'Для этой категории особенностей нет'));
+    // Города услуг: где продавец работает, кроме своего города.
+    let serviceIds = p ? p.service_cities.map((c) => c.id) : [];
+    const svcBox = h('div', { class: 'chips' });
+    const svcAdd = h('select', { id: 'l-svc', 'aria-label': 'Добавить город услуг' });
+    function drawSvc() {
+      put(svcBox, serviceIds.length ? serviceIds.map((id) => {
+        const c = d.cities.find((x) => x.id === id);
+        return h('button', { class: 'chip', type: 'button', 'aria-pressed': 'true', title: 'Убрать',
+          onclick: () => { serviceIds = serviceIds.filter((x) => x !== id); drawSvc(); } }, `${c ? c.name_ru : id} ✕`);
+      }) : h('span', { class: 'meta' }, 'Пока только ваш город'));
+      put(svcAdd, h('option', { value: '' }, '+ Добавить город'),
+        d.cities.filter((c) => !serviceIds.includes(c.id)).map((c) => h('option', { value: c.id }, c.name_ru)));
     }
-    category.addEventListener('change', () => { drawAttrs().catch((e) => toast(e.message, true)); });
+    svcAdd.addEventListener('change', () => {
+      if (svcAdd.value) serviceIds = [...serviceIds, Number(svcAdd.value)];
+      drawSvc();
+    });
+    drawSvc();
 
     const active = h('input', { type: 'checkbox', checked: p ? p.is_active : true });
     const err = h('div', { class: 'error', role: 'alert' });
     const save = h('button', { class: 'btn', type: 'button' }, p ? 'Сохранить' : 'Создать');
 
-    function parseCoords() {
-      const raw = coords.value.trim();
-      if (!raw) return { latitude: null, longitude: null };
-      const m = raw.replace(/\s+/g, ' ').match(/^(-?\d+(?:[.,]\d+)?)[ ,;]+(-?\d+(?:[.,]\d+)?)$/);
-      if (!m) return null;
-      const lat = Number(m[1].replace(',', '.')), lng = Number(m[2].replace(',', '.'));
-      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
-      return { latitude: lat, longitude: lng };
-    }
-
     save.addEventListener('click', () => busy(save, async () => {
       err.textContent = '';
-      if (!category.value) { err.textContent = 'Выберите категорию'; return; }
       if (!city.value) { err.textContent = 'Выберите город'; return; }
       if (!name.value.trim()) { err.textContent = 'Укажите название'; return; }
-      const c = parseCoords();
-      if (!c) { err.textContent = 'Координаты — два числа через запятую, как в 2ГИС: 51.128207, 71.430411'; return; }
       const body = {
-        category_id: Number(category.value), city_id: Number(city.value), name: name.value.trim(),
-        description: description.value.trim(), phone: phone.value.trim(), address: address.value.trim(),
-        latitude: c.latitude, longitude: c.longitude,
-        price_from: priceFrom.value ? Number(priceFrom.value) : null, price_unit: priceUnit.value,
-        attr_ids: attrIds,
+        city_id: Number(city.value), name: name.value.trim(),
+        description: description.value.trim(), phone: phone.value.trim(),
+        service_city_ids: serviceIds,
       };
       try {
         if (p) {
           await api('PATCH', '/providers/' + encodeURIComponent(p.guid), { ...body, is_active: active.checked });
-          toast('Объявление сохранено');
+          toast('Профиль сохранён');
           cache.providers = null;
           route();
         } else {
-          for (const k of ['description', 'phone', 'address']) if (!body[k]) body[k] = null;
-          const r = await api('POST', '/providers', body);
+          for (const k of ['description', 'phone']) if (!body[k]) body[k] = null;
+          await api('POST', '/providers', body);
           cache.providers = null;
-          toast('Объявление создано — добавьте фото и каталог');
-          location.hash = '#listings/' + encodeURIComponent(r.provider.guid);
+          toast('Профиль создан — добавьте магазины, фото и каталог');
+          route();
         }
       } catch (e) { err.textContent = e.message; }
     }));
 
     const form = h('div', { class: 'panel' },
       h('div', { class: 'grid2' },
-        f('l-cat', 'Категория', category), f('l-city', 'Город', city)),
+        f('l-city', 'Ваш город', city), f('l-phone', 'Телефон для клиентов', phone)),
       f('l-name', 'Название', name),
       f('l-desc', 'Описание', description),
-      h('div', { class: 'grid2' },
-        f('l-phone', 'Телефон для клиентов', phone),
-        f('l-addr', 'Адрес', address)),
-      f('l-coords', 'Координаты', coords, 'Скопируйте из 2ГИС: по ним клиент построит маршрут'),
-      h('div', { class: 'grid2' },
-        f('l-price', 'Цена от, ₸', priceFrom, 'Показывается, пока каталог пуст; иначе — самая низкая цена каталога'),
-        f('l-unit', 'Единица', priceUnit)),
-      h('div', { class: 'field' }, h('label', {}, 'Особенности'), attrsBox),
-      p ? h('label', { class: 'check' }, active, h('span', {}, 'Показывать в поиске')) : null,
+      h('div', { class: 'field' }, h('label', { for: 'l-svc' }, 'Города услуг'),
+        h('div', { class: 'meta' }, 'Где вы оказываете услуги, кроме своего города. Например, живёте в Астане, а работаете и в Караганде.'),
+        svcBox, svcAdd),
+      p ? h('label', { class: 'check' }, active, h('span', {}, 'Профиль виден клиентам')) : null,
       h('div', { class: 'actions' }, err, save));
 
     const parts = [
       h('div', { class: 'head' },
-        h('div', {}, h('a', { class: 'link small', href: '#listings' }, '← Профиль продавца'),
-          h('h2', {}, p ? p.name : 'Новый магазин или услуга')),
+        h('h2', {}, p ? 'Профиль продавца' : 'Новый профиль продавца'),
         p ? h('div', { class: 'actions tight' },
-          h('a', { class: 'btn outline small', href: '#price/' + encodeURIComponent(p.guid) }, 'Мой каталог'),
+          h('a', { class: 'btn outline small', href: '#price' }, 'Мой каталог'),
+          h('a', { class: 'btn outline small', href: '#stores' }, `Магазины: ${p.stores.length}`),
           h('a', { class: 'btn outline small', href: '#profile/' + encodeURIComponent(p.guid) }, 'Портфолио и соцсети')) : null),
       form,
     ];
     if (p) parts.push(galleryPanel(p), verificationPanel(p), deletePanel(p));
-    else parts.push(h('div', { class: 'note' }, 'Фото, каталог, портфолио и соцсети можно добавить сразу после создания.'));
+    else parts.push(h('div', { class: 'note' }, 'Магазины, фото, каталог, портфолио и соцсети можно добавить сразу после создания.'));
     root.replaceChildren(...parts);
-    drawAttrs().catch((e) => toast(e.message, true));
+  }
+
+  // ---------------------------------------------------------------------
+  // Магазины: точки продаж. По их городам товары находят в поиске.
+  // ---------------------------------------------------------------------
+
+  async function viewStores(root) {
+    const [provs, d] = await Promise.all([providers(true), loadDicts()]);
+    if (current !== 'stores') return;
+    if (!provs.length) { root.replaceChildren(noListings()); return; }
+    const p = (await api('GET', '/providers/' + encodeURIComponent(provs[0].guid))).provider;
+    if (current !== 'stores') return;
+    let stores = p.stores;
+    const list = h('div', { class: 'cards' });
+    const formBox = h('div');
+
+    function storeForm(st) {
+      const id = (x) => 'st-' + x;
+      const f = (key, label, input, hint) => h('div', { class: 'field' },
+        h('label', { for: id(key) }, label), input, hint ? h('div', { class: 'meta' }, hint) : null);
+      const city = h('select', { id: id('city') }, h('option', { value: '' }, 'Выберите город'),
+        d.cities.map((c) => h('option', { value: c.id, selected: st ? st.city.id === c.id : p.city_id === c.id }, c.name_ru)));
+      const address = h('input', { id: id('addr'), maxlength: 500, value: st ? st.address : '', placeholder: 'Улица, дом' });
+      const name = h('input', { id: id('name'), maxlength: 200, value: st && st.name ? st.name : '', placeholder: 'Например, склад на Сарыарке' });
+      const phone = h('input', { id: id('phone'), maxlength: 20, value: st ? (st.phone || '') : (p.phone || ''), placeholder: '+7 701 123 45 67', inputmode: 'tel' });
+      const hours = h('input', { id: id('hours'), maxlength: 200, value: st && st.hours ? st.hours : '', placeholder: 'Пн–Сб 9:00–19:00' });
+      const coords = h('input', { id: id('coords'), value: st && st.latitude != null ? `${st.latitude}, ${st.longitude}` : '',
+        placeholder: '51.128207, 71.430411', spellcheck: 'false' });
+      const err = h('div', { class: 'error', role: 'alert' });
+      const save = h('button', { class: 'btn', type: 'button' }, st ? 'Сохранить' : 'Добавить магазин');
+      const cancel = h('button', { class: 'btn ghost', type: 'button', onclick: () => { put(formBox); } }, 'Отмена');
+      save.addEventListener('click', () => busy(save, async () => {
+        err.textContent = '';
+        if (!city.value) { err.textContent = 'Выберите город'; return; }
+        if (!address.value.trim()) { err.textContent = 'Укажите адрес'; return; }
+        const c = parseCoords(coords.value);
+        if (!c) { err.textContent = 'Координаты — два числа через запятую, как в 2ГИС: 51.128207, 71.430411'; return; }
+        const body = {
+          city_id: Number(city.value), address: address.value.trim(), name: name.value.trim() || null,
+          phone: phone.value.trim() || null, hours: hours.value.trim() || null, ...c,
+        };
+        try {
+          const r = st
+            ? await api('PATCH', '/stores/' + encodeURIComponent(st.guid), body)
+            : await api('POST', `/providers/${encodeURIComponent(p.guid)}/stores`, body);
+          stores = r.stores;
+          put(formBox);
+          draw();
+          toast(st ? 'Магазин сохранён' : 'Магазин добавлен — отметьте в каталоге, какие товары в нём есть');
+        } catch (e) { err.textContent = e.message; }
+      }));
+      return h('div', { class: 'panel' },
+        h('h3', {}, st ? 'Магазин' : 'Новый магазин'),
+        h('div', { class: 'grid2' }, f('city', 'Город', city), f('addr', 'Адрес', address)),
+        h('div', { class: 'grid2' }, f('name', 'Название точки', name), f('phone', 'Телефон', phone)),
+        h('div', { class: 'grid2' }, f('hours', 'Часы работы', hours),
+          f('coords', 'Координаты', coords, 'Скопируйте из 2ГИС: по ним клиент построит маршрут')),
+        h('div', { class: 'actions' }, err, cancel, save));
+    }
+
+    function draw() {
+      put(list, stores.length ? stores.map((st) => {
+        const edit = h('button', { class: 'btn outline small', type: 'button', onclick: () => {
+          put(formBox, storeForm(st));
+          formBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } }, 'Изменить');
+        const del = h('button', { class: 'btn ghost small', type: 'button' }, 'Удалить');
+        del.addEventListener('click', () => busy(del, async () => {
+          if (!window.confirm(`Удалить магазин «${st.name || st.address}»? Товары останутся в каталоге, но перестанут числиться в нём.`)) return;
+          try {
+            stores = (await api('DELETE', '/stores/' + encodeURIComponent(st.guid))).stores;
+            draw();
+            toast('Магазин удалён');
+          } catch (e) { toast(e.message, true); }
+        }));
+        return h('div', { class: 'card' },
+          h('div', { class: 'name' }, [st.city.name_ru, st.name].filter(Boolean).join(' · ')),
+          h('div', {}, st.address),
+          h('div', { class: 'meta' }, [st.hours, st.phone, st.latitude != null ? 'точка на карте есть' : null].filter(Boolean).join(' · ')),
+          h('div', { class: 'actions start' }, edit, del));
+      }) : h('div', { class: 'empty' }, h('b', {}, 'Магазинов пока нет'),
+        h('p', {}, 'Добавьте адреса, где продаёте товары. По городу магазина клиенты находят ваши товары в поиске.')));
+    }
+
+    const add = h('button', { class: 'btn', type: 'button', onclick: () => {
+      put(formBox, storeForm(null));
+      formBox.querySelector('input').focus();
+    } }, '+ Добавить магазин');
+    root.replaceChildren(
+      h('div', { class: 'head' }, h('h2', {}, 'Мои магазины'),
+        h('div', { class: 'actions tight' }, h('a', { class: 'btn outline small', href: '#price' }, 'Мой каталог'), add)),
+      h('div', { class: 'note' }, 'В каталоге у каждого товара отмечаются магазины, где он есть. Цена одна во всех магазинах.'),
+      formBox, list);
+    draw();
+  }
+
+  function parseCoords(text) {
+    const raw = text.trim();
+    if (!raw) return { latitude: null, longitude: null };
+    const m = raw.replace(/\s+/g, ' ').match(/^(-?\d+(?:[.,]\d+)?)[ ,;]+(-?\d+(?:[.,]\d+)?)$/);
+    if (!m) return null;
+    const lat = Number(m[1].replace(',', '.')), lng = Number(m[2].replace(',', '.'));
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return { latitude: lat, longitude: lng };
   }
 
   function galleryPanel(p) {
@@ -1157,13 +1270,13 @@
   }
 
   function deletePanel(p) {
-    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить магазин или услугу');
+    const del = h('button', { class: 'btn danger', type: 'button' }, 'Удалить профиль продавца');
     del.addEventListener('click', () => busy(del, async () => {
-      if (!window.confirm(`Удалить «${p.name}» вместе с фото, каталогом и портфолио? Вернуть будет нельзя.`)) return;
+      if (!window.confirm(`Удалить профиль «${p.name}» вместе с магазинами, фото, каталогом и портфолио? Вернуть будет нельзя.`)) return;
       try {
         await api('DELETE', '/providers/' + encodeURIComponent(p.guid));
         cache.providers = null;
-        toast('Объявление удалено');
+        toast('Профиль удалён');
         location.hash = '#listings';
       } catch (e) { toast(e.message, true); }
     }));

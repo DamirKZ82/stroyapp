@@ -84,11 +84,14 @@ async def list_providers(
     if status != 'all':
         conditions.append(PROVIDER_STATUS_FILTER[status])
     if kind in ('material', 'service'):
-        conditions.append(f'cat.kind = {fit_to_sql(kind)}')
+        conditions.append(f'EXISTS (SELECT 1 FROM provider_items x WHERE x.provider_id = p.id AND x.kind = {fit_to_sql(kind)})')
     if category_id is not None:
-        conditions.append(f'p.category_id = {fit_to_sql(category_id)}')
+        conditions.append(f'EXISTS (SELECT 1 FROM provider_items x WHERE x.provider_id = p.id AND x.category_id = {fit_to_sql(category_id)})')
     if city_id is not None:
-        conditions.append(f'p.city_id = {fit_to_sql(city_id)}')
+        cid = fit_to_sql(city_id)
+        conditions.append(f'''(p.city_id = {cid}
+            OR EXISTS (SELECT 1 FROM seller_stores s WHERE s.provider_id = p.id AND s.city_id = {cid})
+            OR EXISTS (SELECT 1 FROM provider_service_cities x WHERE x.provider_id = p.id AND x.city_id = {cid}))''')
     if q and q.strip():
         conditions.append(f"""(p.name ILIKE {like(q)} OR p.address ILIKE {like(q)}
                                OR {phone_match('u.phone', q)}

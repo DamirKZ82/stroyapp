@@ -7,7 +7,8 @@ import { useTranslation } from 'react-i18next';
 
 import { ApiError, chatsApi, providersApi, reviewsApi } from '@/api';
 import type {
-  PortfolioWork, PriceItem, PublicProviderDetails, Review, ReviewsResponse, SocialKey,
+  ListingKind, PortfolioWork, PriceItem, PublicProviderDetails, Review, ReviewsResponse,
+  SellerStore, SocialKey,
 } from '@/api/types';
 import { Button } from '@/components/Button';
 import { Card, RowGroup, SectionLabel } from '@/components/Card';
@@ -47,9 +48,15 @@ const SOCIALS: { key: SocialKey; icon: 'instagram' | 'whatsapp' | 'send' | 'musi
   { key: 'website', icon: 'web', name: null },
 ];
 
+/** Заголовки разделов каталога по виду позиции. */
+const KIND_SECTION_KEY: Record<ListingKind, string> = {
+  material: 'provider.items_material',
+  service: 'provider.items_service',
+};
+
 /**
- * Карточка магазина или бригады — то, что видит клиент: прайс, описание,
- * контакты, отзывы.
+ * Карточка продавца — то, что видит клиент: каталог товаров и услуг, где они
+ * есть (магазины, города услуг), портфолио, описание, контакты, отзывы.
  *
  * Прокрутка своя, а не <Screen scroll>: у того отступы по краям, а фото
  * здесь идут от края до края экрана.
@@ -231,9 +238,15 @@ export default function ProviderScreen() {
   );
   const priceFrom = cheapest?.price ?? provider.price_from;
   const unit = unitLabel(t, cheapest ? cheapest.unit : provider.price_unit);
-  // Длинный прайс целиком растянул бы карточку на десятки экранов: сначала
-  // начало, остальное по кнопке.
-  const shownItems = allItems ? provider.items : provider.items.slice(0, ITEMS_PREVIEW);
+  // Товары и услуги — отдельными разделами. Длинный каталог целиком растянул
+  // бы карточку на десятки экранов: сначала начало, остальное по кнопке.
+  const itemGroups = (['material', 'service'] as ListingKind[])
+    .map((kind) => ({ kind, items: provider.items.filter((it) => (it.kind ?? 'material') === kind) }))
+    .filter((group) => group.items.length > 0);
+  const stores = provider.stores ?? [];
+  const serviceCities = provider.service_cities ?? [];
+  const storesOf = (item: PriceItem): SellerStore[] =>
+    item.kind === 'service' ? [] : stores.filter((st) => item.store_guids?.includes(st.guid));
   // Превью-колонку держим у всех строк, если фото есть хоть у одной: так
   // названия стоят ровно одно под другим.
   const hasItemPhotos = provider.items.some((it) => !!it.thumb_path);
@@ -304,7 +317,9 @@ export default function ProviderScreen() {
               </View>
             ) : null}
             <Text style={styles.sub}>
-              {`${dictName(provider.category, lang)} · ${dictName(provider.city, lang)}`}
+              {[provider.category ? dictName(provider.category, lang) : null, dictName(provider.city, lang)]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
             {provider.address ? (
               <Text style={styles.sub} selectable>
@@ -338,50 +353,76 @@ export default function ProviderScreen() {
             )}
           </Card>
 
-          {provider.items.length > 0 ? (
+          {itemGroups.map((group) => {
+            const shown = allItems ? group.items : group.items.slice(0, ITEMS_PREVIEW);
+            return (
+              <View key={group.kind} style={styles.section}>
+                <SectionLabel>{t(KIND_SECTION_KEY[group.kind])}</SectionLabel>
+                <RowGroup>
+                  {shown.map((item, index) => {
+                    const price =
+                      item.price != null
+                        ? [formatPrice(item.price), unitLabel(t, item.unit)].filter(Boolean).join(' ')
+                        : t('provider.price_negotiable');
+                    const inStores = storesOf(item);
+                    const where = inStores.length > 0
+                      ? t('provider.item_in_stores', { count: inStores.length })
+                      : null;
+                    return (
+                      <Pressable
+                        key={item.guid ?? `${index}`}
+                        // Позиция открывается подробно: фото, описание, где есть.
+                        onPress={() => setItemDetails(item)}
+                        accessibilityRole="button"
+                        accessibilityLabel={[item.name, item.description, where, price].filter(Boolean).join(', ')}
+                        style={({ pressed }) => [
+                          styles.itemRow,
+                          index > 0 && styles.itemDivided,
+                          pressed && styles.itemPressed,
+                        ]}
+                      >
+                        {hasItemPhotos ? <Thumb path={item.thumb_path} size={52} /> : null}
+                        <View style={styles.itemText}>
+                          <Text style={styles.itemName} numberOfLines={2}>{item.name}</Text>
+                          {item.description ? (
+                            <Text style={styles.itemDescription} numberOfLines={2}>{item.description}</Text>
+                          ) : null}
+                          {where ? <Text style={styles.itemDescription} numberOfLines={1}>{where}</Text> : null}
+                        </View>
+                        <Text style={styles.itemPrice} numberOfLines={1}>{price}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </RowGroup>
+                {group.items.length > shown.length ? (
+                  <Button
+                    label={t('provider.items_show_all', { count: group.items.length })}
+                    variant="text"
+                    small
+                    onPress={() => setAllItems(true)}
+                  />
+                ) : null}
+              </View>
+            );
+          })}
+
+          {stores.length > 0 ? (
             <View style={styles.section}>
-              <SectionLabel>{t('provider.items_label')}</SectionLabel>
-              <RowGroup>
-                {shownItems.map((item, index) => {
-                  const price =
-                    item.price != null
-                      ? [formatPrice(item.price), unitLabel(t, item.unit)].filter(Boolean).join(' ')
-                      : t('provider.price_negotiable');
-                  const detailed = !!(item.description || item.thumb_path);
-                  return (
-                    <Pressable
-                      key={item.guid ?? `${index}`}
-                      // Позиция с фото или описанием открывается подробно,
-                      // простая строка — сразу заявка с её названием.
-                      onPress={() => (detailed ? setItemDetails(item) : book(item))}
-                      accessibilityRole="button"
-                      accessibilityLabel={[item.name, item.description, price].filter(Boolean).join(', ')}
-                      style={({ pressed }) => [
-                        styles.itemRow,
-                        index > 0 && styles.itemDivided,
-                        pressed && styles.itemPressed,
-                      ]}
-                    >
-                      {hasItemPhotos ? <Thumb path={item.thumb_path} size={52} /> : null}
-                      <View style={styles.itemText}>
-                        <Text style={styles.itemName} numberOfLines={2}>{item.name}</Text>
-                        {item.description ? (
-                          <Text style={styles.itemDescription} numberOfLines={2}>{item.description}</Text>
-                        ) : null}
-                      </View>
-                      <Text style={styles.itemPrice} numberOfLines={1}>{price}</Text>
-                    </Pressable>
-                  );
-                })}
-              </RowGroup>
-              {provider.items.length > shownItems.length ? (
-                <Button
-                  label={t('provider.items_show_all', { count: provider.items.length })}
-                  variant="text"
-                  small
-                  onPress={() => setAllItems(true)}
-                />
-              ) : null}
+              <SectionLabel>{t('provider.stores_label')}</SectionLabel>
+              {stores.map((store) => (
+                <StoreCard key={store.guid} store={store} />
+              ))}
+            </View>
+          ) : null}
+
+          {serviceCities.length > 0 ? (
+            <View style={styles.section}>
+              <SectionLabel>{t('provider.service_cities_label')}</SectionLabel>
+              <ChipWrap>
+                {serviceCities.map((c) => (
+                  <Chip key={c.id} label={dictName(c, lang)} />
+                ))}
+              </ChipWrap>
             </View>
           ) : null}
 
@@ -573,6 +614,24 @@ export default function ProviderScreen() {
             {itemDetails.description ? (
               <Text style={styles.paragraph}>{itemDetails.description}</Text>
             ) : null}
+            {itemDetails.kind === 'service' ? (
+              serviceCities.length > 0 ? (
+                <Text style={styles.sub}>
+                  {`${t('provider.service_cities_label')}: ${serviceCities.map((c) => dictName(c, lang)).join(', ')}`}
+                </Text>
+              ) : null
+            ) : storesOf(itemDetails).length > 0 ? (
+              <View style={styles.availability}>
+                <Text style={styles.availabilityTitle}>{t('provider.item_available_in')}</Text>
+                {storesOf(itemDetails).map((store) => (
+                  <Text key={store.guid} style={styles.sub}>
+                    {[dictName(store.city, lang), store.name, store.address].filter(Boolean).join(' · ')}
+                  </Text>
+                ))}
+              </View>
+            ) : (
+              <Text style={styles.sub}>{t('provider.item_ask_availability')}</Text>
+            )}
             <Button
               label={t('listing.book_button')}
               onPress={() => {
@@ -595,8 +654,55 @@ export default function ProviderScreen() {
   );
 }
 
+/** Магазин продавца: адрес, часы, телефон и маршрут в 2GIS. */
+function StoreCard({ store }: { store: SellerStore }) {
+  const { t } = useTranslation();
+  const lang = useLang();
+  const styles = useThemedStyles(makeStyles);
+  const coords = store.latitude && store.longitude
+    ? { latitude: store.latitude, longitude: store.longitude }
+    : null;
+  return (
+    <Card style={styles.store}>
+      <Text style={styles.storeName}>
+        {[store.name, dictName(store.city, lang)].filter(Boolean).join(' · ')}
+      </Text>
+      <Text style={styles.paragraph} selectable>{store.address}</Text>
+      {store.hours ? <Text style={styles.sub}>{store.hours}</Text> : null}
+      <View style={styles.storeActions}>
+        {store.phone ? (
+          <Button
+            label={formatKzPhoneDisplay(store.phone)}
+            variant="outline"
+            small
+            icon="phone"
+            accessibilityRole="link"
+            accessibilityLabel={`${t('owner.booking_phone')}: ${formatKzPhoneDisplay(store.phone)}`}
+            onPress={() => callPhone(store.phone ?? '')}
+          />
+        ) : null}
+        {coords ? (
+          <Button
+            label={t('listing.open_in_2gis')}
+            variant="outline"
+            small
+            icon="map"
+            accessibilityRole="link"
+            onPress={() => openRouteIn2Gis(coords.latitude, coords.longitude)}
+          />
+        ) : null}
+      </View>
+    </Card>
+  );
+}
+
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
+    store: { gap: 4 },
+    storeName: { fontSize: text.body, fontWeight: '600', color: colors.text },
+    storeActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+    availability: { gap: 2 },
+    availabilityTitle: { fontSize: text.caption, fontWeight: '600', color: colors.text },
     scroll: { flex: 1 },
     content: { paddingBottom: 32 },
     body: { padding: space.page, gap: space.gap },

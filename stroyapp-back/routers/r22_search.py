@@ -1,26 +1,30 @@
 """
-Поиск (публичный, без JWT): объявления и позиции прайса.
+Поиск (публичный, без JWT): продавцы и позиции их каталогов.
 
-    GET /search/providers   — магазины и бригады
+Город: товар ищется среди магазинов продавца в этом городе (наличие отмечено
+по магазинам), услуга — у продавцов, которые работают в этом городе.
+
+    GET /search/providers   — продавцы с подходящими позициями
         ?kind=material|service   вид (обязателен, если не задана категория)
-        &category_id=3           категория
-        &q=газоблок              текст: название, описание и позиции прайса
+        &category_id=3           категория позиции
+        &q=газоблок              текст: название продавца, описание, позиции
         &city_id=1
-        &price_max=50000         «цена от» не выше
+        &price_max=50000         самая низкая подходящая цена не выше
         &attr_ids=1,2            нужны ВСЕ признаки
         &sort=rating_desc|price_asc|price_desc
         &page=1&page_size=20
 
-    GET /search/items       — позиции прайса (сравнить цены на товар или работу)
-        ?q=газоблок (обязателен, от 2 символов)
+    GET /search/items       — позиции каталогов (сравнить цены)
+        ?q=газоблок (от 2 символов; можно без него, если задан вид или категория)
         &kind=…&category_id=…&city_id=…&price_max=…
         &sort=price_asc|price_desc|rating_desc
 
-    GET /search/providers/{guid} — карточка объявления с фото, признаками и прайсом
+    GET /search/providers/{guid} — карточка продавца: фото, каталог, магазины,
+                                   города услуг, портфолио, соцсети
 
 Тариф продавца (libs/plans.py) влияет на выдачу так:
-    - видны только позиции прайса в пределах лимита тарифа;
-    - при сортировке «по рейтингу» объявления с оплаченным Pro идут первыми
+    - видны только опубликованные позиции в пределах лимита тарифа;
+    - при сортировке «по рейтингу» продавцы с оплаченным Pro идут первыми
       (продвижение). Сортировки по цене и сравнение цен — честные, без него;
     - verified — значок «Проверенный».
 """
@@ -33,6 +37,7 @@ from handlers.h01_errors import WarnException
 from libs.common import fit_to_sql
 from libs.date import get_timestamp_now
 from libs.plans import paid_sql, verified_sql, visible_item_sql
+from libs.catalog import city_match_sql, items_of, service_cities_of, stores_of
 from libs.showcase import provider_works, socials_of, socials_select
 
 
@@ -77,56 +82,47 @@ def _coord(val) -> Optional[float]:
     return float(val) if val is not None else None
 
 
-async def _common_where(
+async def _check_filters(
     kind: Optional[str],
     category_id: Optional[int],
     city_id: Optional[int],
-) -> list[str]:
-    """Условия, общие для обоих поисков: активность, вид, категория, город."""
+) -> None:
     if kind is not None and kind not in ALLOWED_KINDS:
         raise WarnException(400, f'kind должен быть одним из: {sorted(ALLOWED_KINDS)}')
-
     if category_id is not None:
         cat = await query_db(f"SELECT 1 AS x FROM categories WHERE id = {fit_to_sql(category_id)}")
         if not cat:
             raise WarnException(400, 'Категория не найдена в справочнике')
-
     if city_id is not None:
         rows = await query_db(f"SELECT 1 AS x FROM cities WHERE id = {fit_to_sql(city_id)}")
         if not rows:
             raise WarnException(400, 'Город не найден в справочнике')
 
-    where = ["p.is_active = true"]
+
+def _item_where(
+    pi: str,
+    kind: Optional[str],
+    category_id: Optional[int],
+    city_id: Optional[int],
+    now: str,
+) -> list[str]:
+    """
+    Позиция каталога видна клиенту и подходит под вид, категорию и город:
+    товар — в наличии в магазине этого города, услуга — продавец там работает.
+    """
+    where = [visible_item_sql(pi, 'p.owner_id', now)]
     if kind is not None:
-        where.append(f"cat.kind = {fit_to_sql(kind)}")
+        where.append(f"{pi}.kind = {fit_to_sql(kind)}")
     if category_id is not None:
-        where.append(f"p.category_id = {fit_to_sql(category_id)}")
+        where.append(f"{pi}.category_id = {fit_to_sql(category_id)}")
     if city_id is not None:
-        where.append(f"p.city_id = {fit_to_sql(city_id)}")
+        where.append(city_match_sql(pi, fit_to_sql(city_id)))
     return where
 
 
 def _now_sql() -> str:
     return fit_to_sql(get_timestamp_now())
 
-
-def _min_price_join(now: str) -> str:
-    """
-    Минимальная цена из видимой части прайса, иначе «цена от» из самого
-    объявления. Единица — та, что у самой дешёвой позиции.
-    """
-    return f"""
-    LEFT JOIN LATERAL (
-        SELECT pi.price, pi.unit
-        FROM provider_items pi
-        WHERE pi.provider_id = p.id AND pi.price IS NOT NULL
-          AND {visible_item_sql('pi', 'p.owner_id', now)}
-        ORDER BY pi.price, pi.id
-        LIMIT 1
-    ) mp ON true
-"""
-_PRICE_EXPR = 'COALESCE(mp.price, p.price_from)'
-_UNIT_EXPR = 'CASE WHEN mp.price IS NOT NULL THEN mp.unit ELSE p.price_unit END'
 
 _RATING_JOIN = """
     LEFT JOIN (
@@ -138,16 +134,67 @@ _RATING_JOIN = """
     ) r ON r.provider_id = p.id
 """
 
+_MAIN_PHOTO_JOIN = """
+    LEFT JOIN LATERAL (
+        SELECT thumb_path, file_path
+        FROM provider_photos
+        WHERE provider_id = p.id
+        ORDER BY sort_order, id
+        LIMIT 1
+    ) ph ON true
+"""
+
+
+def _store_join(city_id: Optional[int], kind: Optional[str]) -> str:
+    """
+    Первый магазин продавца — в выбранном городе, если город задан. В поиске
+    услуг адрес магазина не нужен: услуга привязана к городу, а не к точке.
+    """
+    if kind == 'service':
+        return """
+    LEFT JOIN LATERAL (
+        SELECT NULL::varchar AS address, NULL::numeric AS latitude,
+               NULL::numeric AS longitude, 0 AS n
+    ) st ON true
+"""
+    city_cond = f"AND s.city_id = {fit_to_sql(city_id)}" if city_id is not None else ''
+    return f"""
+    LEFT JOIN LATERAL (
+        SELECT s.address, s.latitude, s.longitude,
+               COUNT(*) OVER ()::int AS n
+        FROM seller_stores s
+        WHERE s.provider_id = p.id {city_cond}
+        ORDER BY s.sort_order, s.id
+        LIMIT 1
+    ) st ON true
+"""
+
+
+def _city_out(r: dict) -> dict:
+    return {'id': r['city_id'], 'name_ru': r['city_name_ru'], 'name_kz': r['city_name_kz']}
+
+
+def _category_out(r: dict) -> Optional[dict]:
+    if r.get('category_id') is None:
+        return None
+    return {
+        'id': r['category_id'],
+        'code': r['category_code'],
+        'kind': r['category_kind'],
+        'name_ru': r['category_name_ru'],
+        'name_kz': r['category_name_kz'],
+    }
+
 
 # -------------------------------------------------------------------------
-# Поиск объявлений
+# Поиск продавцов
 # -------------------------------------------------------------------------
 
 @router.get('/providers')
 async def search_providers(
     kind: Optional[str] = Query(None, description="'material' | 'service'"),
     category_id: Optional[int] = Query(None),
-    q: Optional[str] = Query(None, description='Текст: название, описание, позиции прайса'),
+    q: Optional[str] = Query(None, description='Текст: название продавца, описание, позиции каталога'),
     city_id: Optional[int] = Query(None),
     price_max: Optional[int] = Query(None, ge=0),
     attr_ids: Optional[str] = Query(None, description='CSV: "1,2,3" — нужны ВСЕ'),
@@ -155,30 +202,35 @@ async def search_providers(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=50),
 ):
+    """
+    Продавцы, у которых есть подходящие позиции каталога. Цена «от» — самая
+    низкая среди подходящих позиций, категория — категория этой позиции.
+    """
     if sort not in ALLOWED_SORT:
         raise WarnException(400, f'sort должен быть одним из: {sorted(ALLOWED_SORT)}')
     if kind is None and category_id is None:
         raise WarnException(400, 'Укажите kind или category_id')
-
-    where = await _common_where(kind, category_id, city_id)
+    await _check_filters(kind, category_id, city_id)
     now = _now_sql()
     q = _clean_q(q)
     attr_list = _parse_id_csv(attr_ids, 'attr_ids')
 
+    item_where = _item_where('pi', kind, category_id, city_id, now)
     pattern = None
     if q is not None:
         pattern = fit_to_sql(_like_pattern(q))
-        where.append(f"""(
-            lower(p.name) LIKE {pattern}
+        # Совпало имя продавца или описание — подходит весь его каталог в
+        # разделе; иначе только позиции с совпавшим названием.
+        item_where.append(f"""(
+            lower(pi.name) LIKE {pattern}
+            OR lower(p.name) LIKE {pattern}
             OR lower(COALESCE(p.description, '')) LIKE {pattern}
-            OR EXISTS (
-                SELECT 1 FROM provider_items pi
-                WHERE pi.provider_id = p.id AND lower(pi.name) LIKE {pattern}
-                  AND {visible_item_sql('pi', 'p.owner_id', now)}
-            )
         )""")
+    item_where_sql = ' AND '.join(item_where)
+
+    where = ['p.is_active = true', 'mp.n > 0']
     if price_max is not None:
-        where.append(f"({_PRICE_EXPR} IS NOT NULL AND {_PRICE_EXPR} <= {fit_to_sql(price_max)})")
+        where.append(f"(mp.price IS NOT NULL AND mp.price <= {fit_to_sql(price_max)})")
     if attr_list:
         ids_sql = ', '.join(str(int(i)) for i in attr_list)
         where.append(f"""p.id IN (
@@ -189,15 +241,27 @@ async def search_providers(
         )""")
     where_sql = ' AND '.join(where)
 
+    # Самая дешёвая подходящая позиция и сколько их всего.
+    match_join = f"""
+    JOIN LATERAL (
+        SELECT pi.price, pi.unit, pi.category_id, COUNT(*) OVER ()::int AS n
+        FROM provider_items pi
+        WHERE pi.provider_id = p.id AND {item_where_sql}
+        ORDER BY pi.price ASC NULLS LAST, pi.sort_order, pi.id
+        LIMIT 1
+    ) mp ON true
+"""
+
     if sort == 'price_asc':
-        order_by = f'{_PRICE_EXPR} ASC NULLS LAST, p.id DESC'
+        order_by = 'mp.price ASC NULLS LAST, p.id DESC'
     elif sort == 'price_desc':
-        order_by = f'{_PRICE_EXPR} DESC NULLS LAST, p.id DESC'
+        order_by = 'mp.price DESC NULLS LAST, p.id DESC'
     else:
         # Продвижение: оплаченный Pro — выше, внутри групп — по рейтингу.
         order_by = 'promoted DESC, avg_rating DESC NULLS LAST, reviews_count DESC, p.id DESC'
 
     offset = (page - 1) * page_size
+    city_expr = fit_to_sql(city_id) if city_id is not None else 'p.city_id'
 
     rows = await query_db(f"""
         SELECT
@@ -205,11 +269,11 @@ async def search_providers(
             p.guid AS provider_guid,
             p.name AS provider_name,
             p.description AS provider_description,
-            p.address,
-            {_PRICE_EXPR} AS price_from,
-            {_UNIT_EXPR} AS price_unit,
-            p.latitude,
-            p.longitude,
+            st.address, st.latitude, st.longitude,
+            COALESCE(st.n, 0) AS stores_in_city,
+            mp.price AS price_from,
+            mp.unit AS price_unit,
+            mp.n AS matched_count,
             cat.id AS category_id,
             cat.code AS category_code,
             cat.kind AS category_kind,
@@ -225,16 +289,11 @@ async def search_providers(
             {paid_sql('p.owner_id', now)} AS promoted,
             {verified_sql('p', now)} AS verified
         FROM providers p
-        JOIN categories cat ON cat.id = p.category_id
-        JOIN cities c ON c.id = p.city_id
-        LEFT JOIN LATERAL (
-            SELECT thumb_path, file_path
-            FROM provider_photos
-            WHERE provider_id = p.id
-            ORDER BY sort_order, id
-            LIMIT 1
-        ) ph ON true
-        {_min_price_join(now)}
+        {match_join}
+        LEFT JOIN categories cat ON cat.id = mp.category_id
+        JOIN cities c ON c.id = {city_expr}
+        {_store_join(city_id, kind)}
+        {_MAIN_PHOTO_JOIN}
         {_RATING_JOIN}
         WHERE {where_sql}
         ORDER BY {order_by}
@@ -244,13 +303,12 @@ async def search_providers(
     cnt = await query_db(f"""
         SELECT COUNT(*)::int AS n
         FROM providers p
-        JOIN categories cat ON cat.id = p.category_id
-        {_min_price_join(now)}
+        {match_join}
         WHERE {where_sql}
     """)
     total = cnt[0]['n']
 
-    # Совпавшие позиции прайса — одним запросом на всю страницу.
+    # Совпавшие по названию позиции — одним запросом на всю страницу.
     matched: dict[int, list[dict]] = {}
     if pattern is not None and rows:
         ids_sql = ', '.join(str(int(r['provider_id'])) for r in rows)
@@ -266,7 +324,7 @@ async def search_providers(
                 JOIN providers p ON p.id = pi.provider_id
                 WHERE pi.provider_id IN ({ids_sql})
                   AND lower(pi.name) LIKE {pattern}
-                  AND {visible_item_sql('pi', 'p.owner_id', now)}
+                  AND {' AND '.join(_item_where('pi', kind, category_id, city_id, now))}
             ) t
             WHERE rn <= {MATCHED_ITEMS_MAX}
             ORDER BY provider_id, rn
@@ -289,19 +347,11 @@ async def search_providers(
                 'latitude': _coord(r['latitude']),
                 'longitude': _coord(r['longitude']),
                 'verified': r['verified'],
+                'stores_in_city': r['stores_in_city'],
+                'matched_count': r['matched_count'],
             },
-            'category': {
-                'id': r['category_id'],
-                'code': r['category_code'],
-                'kind': r['category_kind'],
-                'name_ru': r['category_name_ru'],
-                'name_kz': r['category_name_kz'],
-            },
-            'city': {
-                'id': r['city_id'],
-                'name_ru': r['city_name_ru'],
-                'name_kz': r['city_name_kz'],
-            },
+            'category': _category_out(r),
+            'city': _city_out(r),
             'main_photo': r['main_photo'],
             'main_thumb': r['main_thumb'],
             'rating': {
@@ -320,12 +370,12 @@ async def search_providers(
 
 
 # -------------------------------------------------------------------------
-# Поиск позиций прайса: «где дешевле газоблок» / «сколько стоит штукатурка».
+# Поиск позиций каталога: «где дешевле газоблок» / «сколько стоит штукатурка».
 # -------------------------------------------------------------------------
 
 @router.get('/items')
 async def search_items(
-    q: str = Query(..., description='Что ищем, от 2 символов'),
+    q: Optional[str] = Query(None, description='Что ищем, от 2 символов'),
     kind: Optional[str] = Query(None, description="'material' | 'service'"),
     category_id: Optional[int] = Query(None),
     city_id: Optional[int] = Query(None),
@@ -334,16 +384,23 @@ async def search_items(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=50),
 ):
+    """
+    Товары и услуги из каталогов продавцов. С городом: товары — из магазинов
+    этого города (в ответе — эти магазины), услуги — от тех, кто там работает.
+    """
     if sort not in ALLOWED_SORT:
         raise WarnException(400, f'sort должен быть одним из: {sorted(ALLOWED_SORT)}')
     q = _clean_q(q)
-    if q is None or len(q) < 2:
+    if q is not None and len(q) < 2:
         raise WarnException(400, 'Введите хотя бы 2 символа')
-
-    where = await _common_where(kind, category_id, city_id)
+    if q is None and kind is None and category_id is None:
+        raise WarnException(400, 'Укажите запрос, kind или category_id')
+    await _check_filters(kind, category_id, city_id)
     now = _now_sql()
-    where.append(f"lower(pi.name) LIKE {fit_to_sql(_like_pattern(q))}")
-    where.append(visible_item_sql('pi', 'p.owner_id', now))
+
+    where = ['p.is_active = true'] + _item_where('pi', kind, category_id, city_id, now)
+    if q is not None:
+        where.append(f"lower(pi.name) LIKE {fit_to_sql(_like_pattern(q))}")
     if price_max is not None:
         where.append(f"(pi.price IS NOT NULL AND pi.price <= {fit_to_sql(price_max)})")
     where_sql = ' AND '.join(where)
@@ -356,10 +413,12 @@ async def search_items(
         order_by = 'pi.price ASC NULLS LAST, pi.id DESC'
 
     offset = (page - 1) * page_size
+    city_expr = fit_to_sql(city_id) if city_id is not None else 'p.city_id'
     rows = await query_db(f"""
         SELECT
-            pi.guid AS item_guid, pi.name AS item_name, pi.unit, pi.price,
-            p.guid AS provider_guid, p.name AS provider_name, p.address,
+            pi.id AS item_id, pi.guid AS item_guid, pi.name AS item_name, pi.unit, pi.price,
+            pi.description AS item_description, pi.photo_path, pi.thumb_path, pi.kind,
+            p.guid AS provider_guid, p.name AS provider_name,
             cat.id AS category_id, cat.code AS category_code, cat.kind AS category_kind,
             cat.name_ru AS category_name_ru, cat.name_kz AS category_name_kz,
             c.id AS city_id, c.name_ru AS city_name_ru, c.name_kz AS city_name_kz,
@@ -369,14 +428,9 @@ async def search_items(
             {verified_sql('p', now)} AS verified
         FROM provider_items pi
         JOIN providers p ON p.id = pi.provider_id
-        JOIN categories cat ON cat.id = p.category_id
-        JOIN cities c ON c.id = p.city_id
-        LEFT JOIN LATERAL (
-            SELECT thumb_path FROM provider_photos
-            WHERE provider_id = p.id
-            ORDER BY sort_order, id
-            LIMIT 1
-        ) ph ON true
+        LEFT JOIN categories cat ON cat.id = pi.category_id
+        JOIN cities c ON c.id = {city_expr}
+        {_MAIN_PHOTO_JOIN}
         {_RATING_JOIN}
         WHERE {where_sql}
         ORDER BY {order_by}
@@ -386,41 +440,56 @@ async def search_items(
         SELECT COUNT(*)::int AS n
         FROM provider_items pi
         JOIN providers p ON p.id = pi.provider_id
-        JOIN categories cat ON cat.id = p.category_id
         WHERE {where_sql}
     """)
 
-    items = [{
-        'item': {
-            'guid': r['item_guid'],
-            'name': r['item_name'],
-            'unit': r['unit'],
-            'price': r['price'],
-        },
-        'provider': {
-            'guid': r['provider_guid'],
-            'name': r['provider_name'],
-            'address': r['address'],
-            'verified': r['verified'],
-        },
-        'category': {
-            'id': r['category_id'],
-            'code': r['category_code'],
-            'kind': r['category_kind'],
-            'name_ru': r['category_name_ru'],
-            'name_kz': r['category_name_kz'],
-        },
-        'city': {
-            'id': r['city_id'],
-            'name_ru': r['city_name_ru'],
-            'name_kz': r['city_name_kz'],
-        },
-        'main_thumb': r['main_thumb'],
-        'rating': {
-            'avg': round(r['avg_rating'], 2),
-            'count': r['reviews_count'],
-        },
-    } for r in rows]
+    # Магазины, где товар есть (в выбранном городе, если он задан).
+    stores: dict[int, list[dict]] = {}
+    material_ids = [r['item_id'] for r in rows if r['kind'] == 'material']
+    if material_ids:
+        city_cond = f"AND s.city_id = {fit_to_sql(city_id)}" if city_id is not None else ''
+        store_rows = await query_db(f"""
+            SELECT ist.item_id, s.guid, s.name, s.address, s.latitude, s.longitude,
+                   s.phone, s.hours, s.city_id
+            FROM item_stores ist JOIN seller_stores s ON s.id = ist.store_id
+            WHERE ist.item_id IN ({', '.join(str(int(i)) for i in material_ids)}) {city_cond}
+            ORDER BY s.sort_order, s.id
+        """)
+        for s in store_rows:
+            iid = s.pop('item_id')
+            s['latitude'] = _coord(s['latitude'])
+            s['longitude'] = _coord(s['longitude'])
+            stores.setdefault(iid, []).append(s)
+
+    items = []
+    for r in rows:
+        item_stores = stores.get(r['item_id'], [])
+        items.append({
+            'item': {
+                'guid': r['item_guid'],
+                'name': r['item_name'],
+                'unit': r['unit'],
+                'price': r['price'],
+                'description': r['item_description'],
+                'photo_path': r['photo_path'],
+                'thumb_path': r['thumb_path'],
+                'kind': r['kind'],
+            },
+            'provider': {
+                'guid': r['provider_guid'],
+                'name': r['provider_name'],
+                'address': item_stores[0]['address'] if item_stores else None,
+                'verified': r['verified'],
+            },
+            'stores': item_stores,
+            'category': _category_out(r),
+            'city': _city_out(r),
+            'main_thumb': r['main_thumb'],
+            'rating': {
+                'avg': round(r['avg_rating'], 2),
+                'count': r['reviews_count'],
+            },
+        })
 
     return {
         'items': items,
@@ -431,7 +500,7 @@ async def search_items(
 
 
 # -------------------------------------------------------------------------
-# Карточка объявления
+# Карточка продавца
 # -------------------------------------------------------------------------
 
 @router.get('/providers/{guid}')
@@ -446,15 +515,15 @@ async def public_provider_details(guid: str):
                cat.name_ru AS category_name_ru, cat.name_kz AS category_name_kz,
                c.id AS city_id, c.name_ru AS city_name_ru, c.name_kz AS city_name_kz
         FROM providers p
-        JOIN categories cat ON cat.id = p.category_id
+        LEFT JOIN categories cat ON cat.id = p.category_id
         JOIN cities c ON c.id = p.city_id
         WHERE p.guid = {fit_to_sql(guid)}
     """)
     if not rows:
-        raise WarnException(404, 'Объявление не найдено')
+        raise WarnException(404, 'Продавец не найден')
     r = rows[0]
     if not r['is_active']:
-        raise WarnException(404, 'Объявление не найдено')
+        raise WarnException(404, 'Продавец не найден')
 
     photos = await query_db(f"""
         SELECT id, file_path, thumb_path, sort_order
@@ -469,15 +538,9 @@ async def public_provider_details(guid: str):
         WHERE pal.provider_id = {fit_to_sql(r['id'])}
         ORDER BY a.sort_order, a.id
     """)
-    price_items = await query_db(f"""
-        SELECT pi.guid, pi.name, pi.unit, pi.price, pi.description,
-               pi.photo_path, pi.thumb_path, pi.sort_order
-        FROM provider_items pi
-        JOIN providers p ON p.id = pi.provider_id
-        WHERE pi.provider_id = {fit_to_sql(r['id'])}
-          AND {visible_item_sql('pi', 'p.owner_id', now)}
-        ORDER BY pi.sort_order, pi.id
-    """)
+    price_items = await items_of(r['id'], f"AND {visible_item_sql('pi', 'p.owner_id', now)}")
+    for it in price_items:
+        it.pop('is_published', None)
 
     return {
         'provider': {
@@ -500,17 +563,9 @@ async def public_provider_details(guid: str):
             'items': price_items,
             'works': await provider_works(r['id']),
             'socials': socials_of(r),
-            'category': {
-                'id': r['category_id'],
-                'code': r['category_code'],
-                'kind': r['category_kind'],
-                'name_ru': r['category_name_ru'],
-                'name_kz': r['category_name_kz'],
-            },
-            'city': {
-                'id': r['city_id'],
-                'name_ru': r['city_name_ru'],
-                'name_kz': r['city_name_kz'],
-            },
+            'stores': await stores_of(r['id']),
+            'service_cities': await service_cities_of(r['id']),
+            'category': _category_out(r),
+            'city': _city_out(r),
         },
     }

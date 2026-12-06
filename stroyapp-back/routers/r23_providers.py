@@ -1,6 +1,8 @@
 """
-Объявления (providers): магазин стройматериалов или бригада / мастер.
-Вид объявления задаёт категория (categories.kind).
+Профиль продавца (таблица providers — историческое имя: раньше это были
+объявления). Один профиль на аккаунт. Что продавец продаёт, задают позиции
+каталога: товары и услуги со своими категориями (libs/catalog.py);
+магазины и города услуг — routers/r27_seller.py.
 
 Признаки (доставка, договор, гарантия…) — provider_attr_types, прайс —
 provider_items: позиции с единицей измерения (libs/units.py) и ценой.
@@ -40,6 +42,10 @@ from libs.date import get_timestamp_now
 from libs.ownership import require_provider_owner
 from libs.photos import _uploads_root, save_provider_photo, delete_photo_files
 from libs.plans import start_trial
+from libs.catalog import (
+    KINDS, items_of, recompute_ranks, resolve_kind_category, service_cities_of, set_item_stores,
+    store_ids_for, stores_of,
+)
 from libs.showcase import (
     SOCIAL_FIELDS, provider_photo_path_ok, provider_works, social_url, socials_of, socials_select,
 )
@@ -92,8 +98,11 @@ def _socials_sql(socials: Optional[SocialsBody]) -> List[str]:
 
 
 class ProviderCreateBody(BaseModel):
-    category_id: int
+    # Категория у профиля больше не нужна: она у каждой позиции каталога.
+    category_id: Optional[int] = None
     city_id: int
+    # Города, где продавец оказывает услуги.
+    service_city_ids: List[int] = []
     name: Clean
     description: Optional[Clean] = None
     # Clean: в поле телефона помещается двадцать любых знаков.
@@ -201,6 +210,7 @@ class ProviderPatchBody(BaseModel):
     attr_ids: Optional[List[int]] = None
     is_active: Optional[bool] = None
     socials: Optional[SocialsBody] = None
+    service_city_ids: Optional[List[int]] = None
 
     @field_validator('address')
     @classmethod
@@ -291,6 +301,20 @@ class PriceItemBody(BaseModel):
     thumb_path: Optional[str] = None
     # «Опубликовать»: неопубликованная позиция хранится, но клиентам не видна.
     is_published: bool = True
+    # Прежняя позиция (её guid) — правится на месте; без guid — новая.
+    guid: Optional[str] = None
+    # Товар или услуга; без вида берётся вид категории, без обоих — товар.
+    kind: Optional[str] = None
+    category_id: Optional[int] = None
+    # Товар: магазины продавца, где он в наличии. У услуги не нужны.
+    store_guids: Optional[List[str]] = None
+
+    @field_validator('kind')
+    @classmethod
+    def kind_ok(cls, val):
+        if val is not None and val not in KINDS:
+            raise ValueError(f'kind должен быть одним из: {list(KINDS)}')
+        return val
 
     @field_validator('description')
     @classmethod
@@ -423,13 +447,33 @@ async def _provider_attrs(provider_id: int) -> List[dict]:
 
 
 async def _provider_items(provider_id: int) -> List[dict]:
-    return await query_db(f"""
-        SELECT guid, name, unit, price, description, photo_path, thumb_path,
-               is_published, sort_order
-        FROM provider_items
-        WHERE provider_id = {fit_to_sql(provider_id)}
-        ORDER BY sort_order, id
-    """)
+    return await items_of(provider_id)
+
+
+async def replace_service_cities(provider_id: int, city_ids: List[int]) -> None:
+    ids = sorted({int(i) for i in city_ids})
+    if ids:
+        found = await query_db(f"SELECT id FROM cities WHERE id IN ({', '.join(map(str, ids))})")
+        if len(found) != len(ids):
+            raise WarnException(400, 'Город не найден в справочнике')
+    await query_db(f"DELETE FROM provider_service_cities WHERE provider_id = {fit_to_sql(provider_id)}")
+    if ids:
+        values = ', '.join(f"({fit_to_sql(provider_id)}, {i})" for i in ids)
+        await query_db(f"INSERT INTO provider_service_cities (provider_id, city_id) VALUES {values}")
+
+
+async def _owner_payload(provider_row: dict) -> dict:
+    """Профиль целиком — владельцу: каталог, магазины, города услуг, фото."""
+    pid = provider_row['id']
+    result = _provider_public(provider_row)
+    result['photos'] = await _provider_photos(pid)
+    result['attrs'] = await _provider_attrs(pid)
+    result['items'] = await _provider_items(pid)
+    result['works'] = await provider_works(pid)
+    result['stores'] = await stores_of(pid)
+    result['service_cities'] = await service_cities_of(pid)
+    result['verification'] = await _verification(pid)
+    return result
 
 
 async def _verification(provider_id: int) -> dict:
@@ -481,7 +525,7 @@ async def my_providers(user=Depends(auth_user)):
                cat.name_ru AS category_name_ru,
                cat.name_kz AS category_name_kz
         FROM providers p
-        JOIN categories cat ON cat.id = p.category_id
+        LEFT JOIN categories cat ON cat.id = p.category_id
         WHERE p.owner_id = {fit_to_sql(user['id'])}
         ORDER BY p.id DESC
     """)
@@ -516,7 +560,7 @@ async def my_providers(user=Depends(auth_user)):
             'kind': p['category_kind'],
             'name_ru': p['category_name_ru'],
             'name_kz': p['category_name_kz'],
-        }
+        } if p['category_id'] else None
         item['main_thumb'] = thumb_by_provider.get(p['id'])
         item['items_count'] = count_by_provider.get(p['id'], 0)
         item['published_count'] = published_by_provider.get(p['id'], 0)
@@ -527,11 +571,15 @@ async def my_providers(user=Depends(auth_user)):
 
 @router.post('')
 async def create_provider(body: ProviderCreateBody, user=Depends(auth_user)):
-    if not await _category_exists(body.category_id):
+    exists = await query_db(f"SELECT guid FROM providers WHERE owner_id = {fit_to_sql(user['id'])}")
+    if exists:
+        raise WarnException(400, 'Профиль продавца у вас уже есть — товары и услуги добавляйте в его каталог')
+    if body.category_id is not None and not await _category_exists(body.category_id):
         raise WarnException(400, 'Категория не найдена в справочнике')
     if not await _city_exists(body.city_id):
         raise WarnException(400, 'Город не найден в справочнике')
-    await _validate_attrs(body.attr_ids, body.category_id)
+    if body.category_id is not None:
+        await _validate_attrs(body.attr_ids, body.category_id)
 
     now = get_timestamp_now()
     guid = new_guid()
@@ -572,29 +620,18 @@ async def create_provider(body: ProviderCreateBody, user=Depends(auth_user)):
                       phone, address, latitude, longitude, price_from, price_unit,
                       is_active, created_at, updated_at, {socials_select('providers')}
         """))[0]
-    await _replace_attrs(provider['id'], body.attr_ids)
-    # Первое объявление продавца запускает пробный период.
+    if body.category_id is not None:
+        await _replace_attrs(provider['id'], body.attr_ids)
+    await replace_service_cities(provider['id'], body.service_city_ids)
+    # Профиль продавца запускает пробный период.
     await start_trial(user['id'])
-
-    result = _provider_public(provider)
-    result['attrs'] = await _provider_attrs(provider['id'])
-    result['photos'] = []
-    result['items'] = []
-    result['works'] = []
-    result['verification'] = {'bin': None, 'requested_at': None, 'verified_at': None}
-    return {'provider': result}
+    return {'provider': await _owner_payload(provider)}
 
 
 @router.get('/{guid}')
 async def get_provider(guid: str, user=Depends(auth_user)):
     provider = await require_provider_owner(guid, user)
-    result = _provider_public(provider)
-    result['photos'] = await _provider_photos(provider['id'])
-    result['attrs'] = await _provider_attrs(provider['id'])
-    result['items'] = await _provider_items(provider['id'])
-    result['works'] = await provider_works(provider['id'])
-    result['verification'] = await _verification(provider['id'])
-    return {'provider': result}
+    return {'provider': await _owner_payload(provider)}
 
 
 @router.patch('/{guid}')
@@ -635,11 +672,13 @@ async def patch_provider(guid: str, body: ProviderPatchBody, user=Depends(auth_u
         updates.append(publish_sql(body.is_active))
     updates.extend(_socials_sql(body.socials))
 
-    if body.attr_ids is not None:
+    if body.attr_ids is not None and target_category is not None:
         await _validate_attrs(body.attr_ids, target_category)
         await _replace_attrs(provider['id'], body.attr_ids)
+    if body.service_city_ids is not None:
+        await replace_service_cities(provider['id'], body.service_city_ids)
 
-    if not updates and body.attr_ids is None:
+    if not updates and body.attr_ids is None and body.service_city_ids is None:
         raise WarnException(400, 'Нет полей для обновления')
 
     if updates:
@@ -656,13 +695,7 @@ async def patch_provider(guid: str, body: ProviderPatchBody, user=Depends(auth_u
                is_active, created_at, updated_at, {socials_select('providers')}
         FROM providers WHERE id = {fit_to_sql(provider['id'])}
     """)
-    result = _provider_public(fresh[0])
-    result['photos'] = await _provider_photos(provider['id'])
-    result['attrs'] = await _provider_attrs(provider['id'])
-    result['items'] = await _provider_items(provider['id'])
-    result['works'] = await provider_works(provider['id'])
-    result['verification'] = await _verification(provider['id'])
-    return {'provider': result}
+    return {'provider': await _owner_payload(fresh[0])}
 
 
 @router.delete('/{guid}')
@@ -676,8 +709,8 @@ async def delete_provider(guid: str, user=Depends(auth_user)):
         SELECT 1 AS x FROM bookings WHERE provider_id = {fit_to_sql(provider['id'])} LIMIT 1
     """)
     if has_bookings:
-        raise WarnException(400, 'По объявлению уже есть заявки, поэтому удалить его нельзя. '
-                                 'Снимите его с публикации — клиенты перестанут его видеть')
+        raise WarnException(400, 'У профиля уже есть заявки, поэтому удалить его нельзя. '
+                                 'Скройте его от клиентов — они перестанут его видеть')
 
     photos = await query_db(f"""
         SELECT file_path, thumb_path FROM provider_photos
@@ -828,34 +861,59 @@ async def replace_items(guid: str, body: PriceItemsBody, user=Depends(auth_user)
         if (it.photo_path is None) != (it.thumb_path is None):
             raise WarnException(400, 'Фото позиции не найдено — загрузите его заново')
 
-    old_photos = await query_db(f"""
-        SELECT photo_path, thumb_path FROM provider_items
-        WHERE provider_id = {fit_to_sql(provider['id'])} AND photo_path IS NOT NULL
+    # Вид, категория и магазины — до записи: ошибка в одной позиции не
+    # должна оставить каталог сохранённым наполовину.
+    resolved = []
+    for it in body.items:
+        kind, category_id = await resolve_kind_category(it.kind, it.category_id)
+        store_ids = await store_ids_for(provider['id'], it.store_guids)
+        resolved.append((it, kind, category_id, store_ids))
+
+    existing = await query_db(f"""
+        SELECT id, guid, photo_path, thumb_path FROM provider_items
+        WHERE provider_id = {fit_to_sql(provider['id'])}
     """)
+    by_guid = {r['guid']: r for r in existing}
+    old_photos = [r for r in existing if r['photo_path']]
     now = get_timestamp_now()
+    kept_ids = set()
+    # Позиции с guid правятся на месте, а не пересоздаются: так у них
+    # остаются наличие в магазинах, ссылки в заявках и guid в приложении.
     async with transaction() as tx:
-        await tx.query(f"DELETE FROM provider_items WHERE provider_id = {fit_to_sql(provider['id'])}")
-        if body.items:
-            rows_sql = []
-            rank = 0
-            for order, it in enumerate(body.items):
-                visible_rank = rank if it.is_published else None
-                if it.is_published:
-                    rank += 1
-                rows_sql.append(
-                    f"({fit_to_sql(new_guid())}, {fit_to_sql(provider['id'])}, {fit_to_sql(it.name)}, "
-                    f"{fit_to_sql(it.unit)}, {fit_to_sql(it.price)}, {fit_to_sql(it.description)}, "
-                    f"{fit_to_sql(it.photo_path)}, {fit_to_sql(it.thumb_path)}, "
-                    f"{fit_to_sql(it.is_published)}, {fit_to_sql(visible_rank)}, {fit_to_sql(order)}, "
-                    f"{fit_to_sql(now)}, {fit_to_sql(now)})"
-                )
-            values = ',\n'.join(rows_sql)
-            await tx.query(f"""
-                INSERT INTO provider_items
-                    (guid, provider_id, name, unit, price, description, photo_path, thumb_path,
-                     is_published, visible_rank, sort_order, created_at, updated_at)
-                VALUES {values}
-            """)
+        for order, (it, kind, category_id, store_ids) in enumerate(resolved):
+            fields = (
+                f"name = {fit_to_sql(it.name)}, unit = {fit_to_sql(it.unit)}, "
+                f"price = {fit_to_sql(it.price)}, description = {fit_to_sql(it.description)}, "
+                f"photo_path = {fit_to_sql(it.photo_path)}, thumb_path = {fit_to_sql(it.thumb_path)}, "
+                f"is_published = {fit_to_sql(it.is_published)}, kind = {fit_to_sql(kind)}, "
+                f"category_id = {fit_to_sql(category_id)}, sort_order = {fit_to_sql(order)}, "
+                f"updated_at = {fit_to_sql(now)}"
+            )
+            old = by_guid.get((it.guid or '').lower())
+            if old and old['id'] not in kept_ids:
+                await tx.query(f"UPDATE provider_items SET {fields} WHERE id = {fit_to_sql(old['id'])}")
+                item_id = old['id']
+            else:
+                rows = await tx.query(f"""
+                    INSERT INTO provider_items
+                        (guid, provider_id, name, unit, price, description, photo_path, thumb_path,
+                         is_published, kind, category_id, sort_order, created_at, updated_at)
+                    VALUES ({fit_to_sql(new_guid())}, {fit_to_sql(provider['id'])}, {fit_to_sql(it.name)},
+                            {fit_to_sql(it.unit)}, {fit_to_sql(it.price)}, {fit_to_sql(it.description)},
+                            {fit_to_sql(it.photo_path)}, {fit_to_sql(it.thumb_path)},
+                            {fit_to_sql(it.is_published)}, {fit_to_sql(kind)}, {fit_to_sql(category_id)},
+                            {fit_to_sql(order)}, {fit_to_sql(now)}, {fit_to_sql(now)})
+                    RETURNING id
+                """)
+                item_id = rows[0]['id']
+            kept_ids.add(item_id)
+            # Список магазинов не прислали (старый клиент) — наличие не трогаем.
+            if it.store_guids is not None or kind != 'material':
+                await set_item_stores(item_id, kind, store_ids, tx)
+        gone = [r['id'] for r in existing if r['id'] not in kept_ids]
+        if gone:
+            await tx.query(f"DELETE FROM provider_items WHERE id = ANY({fit_to_sql(gone)})")
+        await recompute_ranks(provider['id'], tx)
         await tx.query(f"""
             UPDATE providers SET updated_at = {fit_to_sql(now)}
             WHERE id = {fit_to_sql(provider['id'])}

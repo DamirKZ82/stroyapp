@@ -38,7 +38,7 @@ async def _provider_favorites(user_id: int) -> list[dict]:
             f.created_at AS favorited_at
         FROM favorites f
         JOIN providers p ON p.id = f.provider_id
-        JOIN categories cat ON cat.id = p.category_id
+        LEFT JOIN categories cat ON cat.id = p.category_id
         JOIN cities c ON c.id = p.city_id
         LEFT JOIN LATERAL (
             SELECT thumb_path, file_path
@@ -84,13 +84,13 @@ async def _provider_favorites(user_id: int) -> list[dict]:
                 'longitude': float(r['longitude']) if r['longitude'] is not None else None,
                 'is_active': r['provider_is_active'],
             },
-            'category': {
+            'category': ({
                 'id': r['category_id'],
                 'code': r['category_code'],
                 'kind': r['category_kind'],
                 'name_ru': r['category_name_ru'],
                 'name_kz': r['category_name_kz'],
-            },
+            } if r['category_id'] is not None else None),
             'city': {
                 'id': r['city_id'],
                 'name_ru': r['city_name_ru'],

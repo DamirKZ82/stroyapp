@@ -105,7 +105,7 @@ async def _chat_list_row(chat_row: dict, current_user_id: int) -> dict:
                 WHERE pp.provider_id = p.id
                 ORDER BY pp.sort_order ASC, pp.id ASC LIMIT 1) AS main_photo
         FROM providers p
-        JOIN categories cat ON cat.id = p.category_id
+        LEFT JOIN categories cat ON cat.id = p.category_id
         WHERE p.id = {fit_to_sql(chat_row['provider_id'])}
     """)
     pr = rows[0] if rows else {}

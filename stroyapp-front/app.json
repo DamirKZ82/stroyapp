@@ -21,6 +21,7 @@
     },
     "android": {
       "package": "kz.stroyapp.app",
+      "blockedPermissions": ["android.permission.ACCESS_FINE_LOCATION"],
       "softwareKeyboardLayoutMode": "resize",
       "predictiveBackGestureEnabled": false,
       "adaptiveIcon": {
